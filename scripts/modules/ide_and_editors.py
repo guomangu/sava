@@ -52,6 +52,13 @@ _SKIP_REASONS = (
     "denylisted",
     "empty_after_policy",
 )
+_AUDIT_CATEGORY_LABELS = {
+    "personal_email": "personal email",
+    "absolute_home_path": "absolute home path",
+    "sensitive_pattern": "motif sensible",
+    "sensitive_key": "sensitive key",
+    "other_audit": "other audit",
+}
 
 
 def _settings(context: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -159,21 +166,67 @@ def _identities(context: Mapping[str, Any]) -> dict[str, Any]:
 
 def _skip_reason_counts(
     skipped: Sequence[tuple[str, str]],
-    *,
-    json_value_rejected: int = 0,
 ) -> dict[str, int]:
     counts: dict[str, int] = {}
     for _path, reason in skipped:
         safe_reason = reason if reason in _SKIP_REASONS else "other_rejected"
         counts[safe_reason] = counts.get(safe_reason, 0) + 1
-    if json_value_rejected:
-        counts["json_value_rejected"] = json_value_rejected
     return counts
 
 
 def _skip_reason_summary(counts: Mapping[str, int]) -> str:
-    order = (*_SKIP_REASONS, "json_value_rejected", "other_rejected")
+    order = (*_SKIP_REASONS, "other_rejected")
     return ", ".join(f"{reason}={counts[reason]}" for reason in order if counts.get(reason, 0))
+
+
+def _secret_rule_names(rules: Any) -> set[str]:
+    if not isinstance(rules, Mapping):
+        return set()
+    patterns = rules.get("secret_patterns", [])
+    if not isinstance(patterns, list):
+        return set()
+    return {
+        pattern["name"]
+        for pattern in patterns
+        if isinstance(pattern, Mapping)
+        and isinstance(pattern.get("name"), str)
+        and pattern["name"]
+    }
+
+
+def _record_audit_findings(counts: dict[str, int], findings: Any, pattern_rules: set[str]) -> int:
+    """Count only fixed, safe categories; never inspect finding locations."""
+
+    count = 0
+    for finding in findings:
+        rule = getattr(finding, "rule", None)
+        if rule == "personal_email":
+            category = "personal_email"
+        elif rule == "absolute_home_path":
+            category = "absolute_home_path"
+        elif rule == "sensitive_key":
+            category = "sensitive_key"
+        elif isinstance(rule, str) and (
+            rule in pattern_rules
+            or (
+                rule.startswith("invalid_rule:")
+                and rule.removeprefix("invalid_rule:") in pattern_rules
+            )
+        ):
+            category = "sensitive_pattern"
+        else:
+            category = "other_audit"
+        counts[category] = counts.get(category, 0) + 1
+        count += 1
+    return count
+
+
+def _audit_rejection_summary(counts: Mapping[str, int]) -> str:
+    return "; ".join(
+        f"audit {_AUDIT_CATEGORY_LABELS[category]}: {counts[category]}"
+        for category in _AUDIT_CATEGORY_LABELS
+        if counts.get(category, 0) > 0
+    )
 
 
 def _sanitize_json_entries(
@@ -181,16 +234,31 @@ def _sanitize_json_entries(
     context: Mapping[str, Any],
     *,
     collecting: bool,
-) -> tuple[list[dict[str, Any]], int]:
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Remove unsafe JSON subtrees and audit every retained document."""
 
     safe_entries: list[dict[str, Any]] = []
-    rejected = 0
+    rejected: dict[str, int] = {}
     dropped = object()
     home = context.get("home") if collecting else None
     fedora_version = context.get("source_fedora_version") if collecting else None
     identities = _identities(context) if collecting else {}
     rules = context.get("rules")
+    pattern_rules = _secret_rule_names(rules)
+
+    def reject_other() -> None:
+        rejected["other_audit"] = rejected.get("other_audit", 0) + 1
+
+    def record_findings(findings: Any) -> int:
+        return _record_audit_findings(rejected, findings, pattern_rules)
+
+    def reject_raw_value(value: Any) -> None:
+        try:
+            found = record_findings(audit_value(value, **audit_args()))
+        except (SanitizationError, TypeError, ValueError):
+            found = 0
+        if not found:
+            reject_other()
 
     def audit_args() -> dict[str, Any]:
         return {"rules": rules, **identities}
@@ -211,9 +279,11 @@ def _sanitize_json_entries(
             for raw_key, child in value.items():
                 if not isinstance(raw_key, str):
                     removed += 1
+                    reject_other()
                     continue
                 if _SENSITIVE_JSON_KEY_RE.search(raw_key) or _sensitive_key(raw_key, rules if isinstance(rules, dict) else {}):
                     removed += 1
+                    rejected["sensitive_key"] = rejected.get("sensitive_key", 0) + 1
                     continue
                 try:
                     key = sanitize_value(
@@ -223,11 +293,15 @@ def _sanitize_json_entries(
                         rules=rules,
                         **identities,
                     )
-                    if not isinstance(key, str) or audit_value(key, **audit_args()):
+                    findings = audit_value(key, **audit_args()) if isinstance(key, str) else []
+                    if not isinstance(key, str) or record_findings(findings):
                         removed += 1
+                        if not isinstance(key, str):
+                            reject_other()
                         continue
                 except (SanitizationError, TypeError, ValueError):
                     removed += 1
+                    reject_raw_value(raw_key)
                     continue
 
                 clean_child, child_removed = sanitize_node(child)
@@ -235,19 +309,22 @@ def _sanitize_json_entries(
                 if clean_child is dropped:
                     continue
                 try:
-                    if audit_value({key: clean_child}, **audit_args()):
+                    if record_findings(audit_value({key: clean_child}, **audit_args())):
                         removed += 1
                         continue
                 except (SanitizationError, TypeError, ValueError):
                     removed += 1
+                    reject_other()
                     continue
                 if key in blocked_keys:
                     removed += 1
+                    reject_other()
                     continue
                 if key in cleaned_object:
                     del cleaned_object[key]
                     blocked_keys.add(key)
                     removed += 2
+                    reject_other()
                     continue
                 cleaned_object[key] = clean_child
             if value and not cleaned_object and removed:
@@ -273,15 +350,16 @@ def _sanitize_json_entries(
                 rules=rules,
                 **identities,
             )
-            if audit_value(cleaned_value, **audit_args()):
+            if record_findings(audit_value(cleaned_value, **audit_args())):
                 return dropped, 1
             return cleaned_value, 0
         except (SanitizationError, TypeError, ValueError):
+            reject_raw_value(value)
             return dropped, 1
 
     for entry in entries:
         if not isinstance(entry, Mapping) or not isinstance(entry.get("path"), str) or not isinstance(entry.get("content"), str):
-            rejected += 1
+            reject_other()
             continue
         if PurePosixPath(entry["path"]).suffix.casefold() != ".json":
             safe_entries.append(dict(entry))
@@ -289,20 +367,17 @@ def _sanitize_json_entries(
         try:
             document = json.loads(entry["content"], object_pairs_hook=unique_object)
             clean, removed = sanitize_node(document)
-            rejected += removed
             if clean is dropped:
                 continue
             # Re-audit the complete retained document before canonicalization.
             # Findings are used only as a boolean and are never logged.
-            findings = audit_value(clean, **audit_args())
-            if findings:
-                rejected += len(findings)
+            if record_findings(audit_value(clean, **audit_args())):
                 continue
             cleaned_entry = dict(entry)
             cleaned_entry["content"] = canonical_json(clean)
             safe_entries.append(cleaned_entry)
         except (json.JSONDecodeError, RecursionError, SanitizationError, TypeError, ValueError):
-            rejected += 1
+            reject_other()
     return safe_entries, rejected
 
 
@@ -333,7 +408,7 @@ def collect(context: Mapping[str, Any]) -> tuple[dict[str, Any], int, str]:
     settings_paths, invalid_config = _allowed_settings(context)
     partial = partial or invalid_config
     skipped: list[tuple[str, str]] = []
-    rejected_json = 0
+    rejected_json: dict[str, int] = {}
     home = context.get("home")
     if isinstance(home, (str, os.PathLike)) and os.fspath(home) and settings_paths:
         deferred_json = [
@@ -363,13 +438,16 @@ def collect(context: Mapping[str, Any]) -> tuple[dict[str, Any], int, str]:
     nonportable = sum(reason == "empty_after_policy" for _path, reason in skipped)
     rejected_settings = len(skipped) - nonportable
     partial = partial or bool(rejected_settings)
-    reason_counts = _skip_reason_counts(skipped, json_value_rejected=rejected_json)
+    reason_counts = _skip_reason_counts(skipped)
     reason_summary = _skip_reason_summary(reason_counts)
+    audit_summary = _audit_rejection_summary(rejected_json)
     if partial:
-        detail = f"{len(payload['extensions'])} CLI éditeur(s) et {len(payload['settings'])} réglage(s) texte traité(s); collecte partielle."
+        detail = "Collecte des réglages éditeur partielle."
+        if audit_summary:
+            detail += f" Rejets JSON: {audit_summary}."
         if reason_summary:
-            detail += f" Raisons: {reason_summary}. Contenus refusés non journalisés."
-        else:
+            detail += f" Fichiers: {reason_summary}. Contenus refusés non journalisés."
+        elif not audit_summary:
             detail += " Une étape n’a pas abouti; aucune sortie brute ou valeur n’est journalisée."
         return payload, 20, detail
     if not attempted and not payload["settings"] and not rejected_settings and not invalid_config:
@@ -477,7 +555,11 @@ def apply(payload: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, 
                 overall_partial = True
 
     if overall_partial:
-        return 20, f"{operations} réglage(s) ou extension(s) traité(s); restauration partielle."
+        detail = f"{operations} réglage(s) ou extension(s) traité(s); restauration partielle."
+        audit_summary = _audit_rejection_summary(rejected_json)
+        if audit_summary:
+            detail += f" Rejets JSON: {audit_summary}."
+        return 20, detail
     if dry_run:
         return 0, f"Simulation : {operations} réglage(s) ou extension(s) planifié(s), aucune écriture effectuée."
     if not operations:
