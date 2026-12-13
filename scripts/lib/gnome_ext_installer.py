@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""Install GNOME extensions only after a bounded official compatibility check.
+
+The helper contacts only extensions.gnome.org over HTTPS. Network access and
+the command runner are injectable so callers can test error paths offline.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import stat
+import subprocess
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+from pathlib import PurePosixPath
+from typing import Any, Callable
+
+
+_HOST = "extensions.gnome.org"
+_API_ROOT = f"https://{_HOST}"
+_UUID_RE = re.compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,78}[A-Za-z0-9])?@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
+)
+_SHELL_VERSION_RE = re.compile(r"^[0-9]{1,3}(?:\.[0-9]{1,3})?$")
+_MAX_JSON_BYTES = 1_000_000
+_MAX_ZIP_BYTES = 20 * 1024 * 1024
+_MAX_UNPACKED_BYTES = 50 * 1024 * 1024
+_MAX_MEMBERS = 1000
+_MAX_MEMBER_BYTES = 10 * 1024 * 1024
+_TIMEOUT_SECONDS = 20
+
+
+class ExtensionInstallError(ValueError):
+    """An extension cannot be installed safely; text is always redacted."""
+
+
+def _allowed_https_url(url: str, *, require_download_path: bool = False) -> str:
+    try:
+        parts = urllib.parse.urlsplit(url)
+        if (
+            parts.scheme != "https"
+            or parts.hostname != _HOST
+            or parts.username is not None
+            or parts.password is not None
+            or parts.port not in {None, 443}
+            or parts.fragment
+        ):
+            raise ExtensionInstallError("URL officielle invalide.")
+    except ValueError as exc:
+        if isinstance(exc, ExtensionInstallError):
+            raise
+        raise ExtensionInstallError("URL officielle invalide.") from exc
+    if require_download_path and not parts.path.startswith("/download-extension/"):
+        raise ExtensionInstallError("URL d’archive officielle invalide.")
+    return url
+
+
+class _OfficialRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
+        _allowed_https_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open_bounded(
+    url: str,
+    *,
+    opener: Any,
+    max_bytes: int,
+    timeout: int = _TIMEOUT_SECONDS,
+) -> bytes:
+    _allowed_https_url(url)
+    request = urllib.request.Request(
+        url,
+        headers={"User-Agent": "Sava/0.1 (GNOME extension restore)"},
+    )
+    try:
+        response = opener.open(request, timeout=timeout)
+        try:
+            final_url = response.geturl() if hasattr(response, "geturl") else url
+            _allowed_https_url(final_url)
+            headers = getattr(response, "headers", {})
+            length = headers.get("Content-Length") if hasattr(headers, "get") else None
+            if length:
+                try:
+                    if int(length) > max_bytes:
+                        raise ExtensionInstallError("Réponse officielle trop volumineuse.")
+                except ValueError:
+                    raise ExtensionInstallError("Taille de réponse officielle invalide.")
+            body = response.read(max_bytes + 1)
+            if len(body) > max_bytes:
+                raise ExtensionInstallError("Réponse officielle trop volumineuse.")
+            return body
+        finally:
+            close = getattr(response, "close", None)
+            if callable(close):
+                close()
+    except ExtensionInstallError:
+        raise
+    except (OSError, urllib.error.URLError, TimeoutError, ValueError) as exc:
+        raise ExtensionInstallError("Service officiel injoignable.") from exc
+
+
+def _extension_download_url(info: Any, uuid: str, shell_version: str) -> str:
+    if not isinstance(info, dict):
+        raise ExtensionInstallError("Réponse de compatibilité invalide.")
+    if info.get("uuid") not in {None, uuid}:
+        raise ExtensionInstallError("Identifiant d’extension incohérent.")
+    version_map = info.get("shell_version_map")
+    major_version = shell_version.split(".", 1)[0]
+    version_key = next(
+        (candidate for candidate in (shell_version, major_version) if isinstance(version_map, dict) and candidate in version_map),
+        None,
+    )
+    if not isinstance(version_map, dict) or version_key is None:
+        raise ExtensionInstallError("Extension non déclarée compatible avec cette version GNOME.")
+    version_info = version_map[version_key]
+    if not isinstance(version_info, dict):
+        raise ExtensionInstallError("Métadonnées de compatibilité invalides.")
+    raw_url = version_info.get("download_url") or info.get("download_url")
+    version_tag = version_info.get("pk")
+    if isinstance(version_tag, int) and not isinstance(version_tag, bool) and version_tag > 0:
+        version_tag_text = str(version_tag)
+    elif isinstance(version_tag, str) and version_tag.isdecimal() and int(version_tag) > 0:
+        version_tag_text = version_tag
+    else:
+        version_tag_text = None
+    if isinstance(raw_url, str) and raw_url:
+        joined = urllib.parse.urljoin(_API_ROOT, raw_url)
+        parts = urllib.parse.urlsplit(joined)
+        if not parts.query and version_tag_text is not None:
+            joined = urllib.parse.urlunsplit(
+                (parts.scheme, parts.netloc, parts.path, urllib.parse.urlencode({"version_tag": version_tag_text}), "")
+            )
+    elif version_tag_text:
+        extension_path = urllib.parse.quote(uuid, safe="@._-")
+        joined = f"{_API_ROOT}/download-extension/{extension_path}.shell-extension.zip?version_tag={version_tag_text}"
+    else:
+        raise ExtensionInstallError("Archive compatible indisponible.")
+    parts = urllib.parse.urlsplit(joined)
+    try:
+        query = urllib.parse.parse_qsl(parts.query, keep_blank_values=True, strict_parsing=True)
+    except ValueError as exc:
+        raise ExtensionInstallError("URL d’archive officielle invalide.") from exc
+    if query and (
+        len(query) != 1
+        or query[0][0] != "version_tag"
+        or not query[0][1].isdecimal()
+        or int(query[0][1]) <= 0
+        or (version_tag_text is not None and query[0][1] != version_tag_text)
+    ):
+        raise ExtensionInstallError("URL d’archive officielle invalide.")
+    return _allowed_https_url(joined, require_download_path=True)
+
+
+def _validate_zip(data: bytes, expected_uuid: str, shell_version: str) -> None:
+    if not data or len(data) > _MAX_ZIP_BYTES:
+        raise ExtensionInstallError("Archive d’extension invalide ou trop volumineuse.")
+    metadata_files: list[bytes] = []
+    try:
+        import io
+
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            infos = archive.infolist()
+            if not infos or len(infos) > _MAX_MEMBERS:
+                raise ExtensionInstallError("Archive d’extension invalide.")
+            unpacked = 0
+            for entry in infos:
+                name = entry.filename.replace("\\", "/")
+                is_directory = name.endswith("/")
+                clean_name = name[:-1] if is_directory else name
+                raw_parts = clean_name.split("/")
+                path = PurePosixPath(clean_name)
+                mode = (entry.external_attr >> 16) & 0xFFFF
+                if (
+                    not name
+                    or name.startswith("/")
+                    or "\x00" in name
+                    or any(part in {"", ".", ".."} for part in raw_parts)
+                    or (raw_parts and re.fullmatch(r"[A-Za-z]:", raw_parts[0]) is not None)
+                    or stat.S_ISLNK(mode)
+                    or entry.flag_bits & 0x1
+                    or entry.file_size > _MAX_MEMBER_BYTES
+                ):
+                    raise ExtensionInstallError("Archive d’extension non sûre.")
+                unpacked += entry.file_size
+                if unpacked > _MAX_UNPACKED_BYTES:
+                    raise ExtensionInstallError("Archive d’extension trop volumineuse après extraction.")
+                if entry.file_size and entry.compress_size == 0:
+                    raise ExtensionInstallError("Archive d’extension invalide.")
+                if entry.compress_size and entry.file_size / entry.compress_size > 200:
+                    raise ExtensionInstallError("Archive d’extension trop compressée.")
+                if path.name == "metadata.json":
+                    if path.parts != ("metadata.json",) or len(metadata_files) >= 1:
+                        raise ExtensionInstallError("Métadonnées d’extension ambiguës.")
+                    metadata_files.append(archive.read(entry))
+    except ExtensionInstallError:
+        raise
+    except (OSError, zipfile.BadZipFile, RuntimeError, ValueError) as exc:
+        raise ExtensionInstallError("Archive d’extension invalide.") from exc
+    if len(metadata_files) != 1:
+        raise ExtensionInstallError("Métadonnées d’extension absentes.")
+    try:
+        metadata = json.loads(metadata_files[0].decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise ExtensionInstallError("Métadonnées d’extension invalides.") from exc
+    if not isinstance(metadata, dict) or metadata.get("uuid") != expected_uuid:
+        raise ExtensionInstallError("L’archive ne correspond pas à l’extension demandée.")
+    supported = metadata.get("shell-version")
+    major_version = shell_version.split(".", 1)[0]
+    if (
+        not isinstance(supported, list)
+        or not all(isinstance(item, str) for item in supported)
+        or shell_version not in supported and major_version not in supported
+    ):
+        raise ExtensionInstallError("L’archive ne déclare pas la version GNOME cible.")
+
+
+def install_extension(
+    uuid: str,
+    shell_version: str,
+    *,
+    enabled: bool = True,
+    command_runner: Callable[..., Any],
+    opener: Any | None = None,
+) -> tuple[int, str]:
+    """Download a compatible archive and install it for the current user.
+
+    Returns ``(0, summary)`` on success, ``(20, redacted reason)`` when the
+    extension is unavailable/incompatible, and ``(1, summary)`` for bad input.
+    No URL, downloaded bytes, or command output is returned to the caller.
+    """
+    if not isinstance(uuid, str) or not _UUID_RE.fullmatch(uuid):
+        return 1, "invalid extension UUID"
+    if not isinstance(shell_version, str) or not _SHELL_VERSION_RE.fullmatch(shell_version):
+        return 1, "invalid GNOME Shell version"
+    if not callable(command_runner):
+        return 20, "extension command unavailable"
+
+    # Never overwrite extension code already installed on the target. Existing
+    # code is kept as-is and only its enabled state is reconciled; newly fetched
+    # archives are installed without --force to close the race safely.
+    try:
+        existing = command_runner(
+            ["gnome-extensions", "info", uuid],
+            privileged=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError, TimeoutError):
+        existing = None
+    if getattr(existing, "returncode", 1) == 0:
+        action = "enable" if enabled else "disable"
+        try:
+            state_result = command_runner(
+                ["gnome-extensions", action, uuid],
+                privileged=False,
+                timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError, TimeoutError):
+            return 20, "extension state could not be applied"
+        if getattr(state_result, "returncode", 1) != 0:
+            return 20, "extension state could not be applied"
+        return 0, "existing extension state applied without replacing code"
+    try:
+        active_opener = opener or urllib.request.build_opener(_OfficialRedirectHandler())
+        api_url = f"{_API_ROOT}/extension-info/?{urllib.parse.urlencode({'uuid': uuid, 'shell_version': shell_version})}"
+        info_bytes = _open_bounded(api_url, opener=active_opener, max_bytes=_MAX_JSON_BYTES)
+        info = json.loads(info_bytes.decode("utf-8"))
+        download_url = _extension_download_url(info, uuid, shell_version)
+        archive_bytes = _open_bounded(download_url, opener=active_opener, max_bytes=_MAX_ZIP_BYTES)
+        _validate_zip(archive_bytes, uuid, shell_version)
+    except (ExtensionInstallError, UnicodeError, json.JSONDecodeError, ValueError):
+        return 20, "extension unavailable, incompatible, or failed security validation"
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="sava-gnome-ext-") as temp_dir:
+            os.chmod(temp_dir, 0o700)
+            archive_path = os.path.join(temp_dir, "extension.zip")
+            fd = os.open(archive_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(archive_bytes)
+            install_result = command_runner(
+                ["gnome-extensions", "install", archive_path],
+                privileged=False,
+                timeout=60,
+            )
+            if getattr(install_result, "returncode", 1) != 0:
+                return 20, "extension installation failed"
+            action = "enable" if enabled else "disable"
+            state_result = command_runner(
+                ["gnome-extensions", action, uuid],
+                privileged=False,
+                timeout=30,
+            )
+            if getattr(state_result, "returncode", 1) != 0:
+                return 20, "extension state could not be applied"
+    except (OSError, subprocess.SubprocessError, TimeoutError):
+        return 20, "extension installation failed"
+    return 0, "extension installed and state applied"
