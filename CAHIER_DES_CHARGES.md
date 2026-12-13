@@ -11,6 +11,7 @@ L’artefact de transfert est un seul fichier JSON, `sava-manifest.json`, avec u
 - `export.sh` lance `install.sh` en premier, puis collecte les logiciels et réglages autorisés et écrit atomiquement `sava-manifest.json` dans le dossier autonome.
 - `import.sh` lance `install.sh` en premier, valide le manifeste, puis applique sa configuration sur la machine cible.
 - `install.sh` est idempotent et Fedora-native. Il vérifie ou installe les seuls prérequis nécessaires à Sava, sans dépendance Python externe. Les modules d’écosystèmes absents restent facultatifs et signalent leur état; l’installation ne doit pas télécharger les modèles Ollama ni les applications déclarées dans le manifeste.
+- Après le lancement d’un script, les opérations s’exécutent sans invite ni validation interactive. Les commandes de gestionnaires utilisent leurs options non interactives. Une action système qui nécessite des droits indisponibles est consignée comme partielle et les modules indépendants continuent; Sava ne demande pas de mot de passe.
 - Les deux points d’entrée transmettent leurs options à l’opération correspondante. Un mode dry-run ne modifie ni le système, ni le manifeste, ni le dépôt.
 
 ## Portabilité et sécurité
@@ -25,6 +26,8 @@ L’artefact de transfert est un seul fichier JSON, `sava-manifest.json`, avec u
 ## Référence détaillée
 
 `sp_cification_technique_fedora_declarative_sync_100_natif.md` définit la couverture fonctionnelle des 14 familles (DNF, Flatpak, GNOME, dotfiles, langages, IDE, conteneurs, outils CLI et extras). Les décisions de ce cahier des charges prévalent en cas de divergence : les points d’entrée s’appellent `export.sh` et `import.sh`, tous deux démarrent par `install.sh`, et l’état portable final est regroupé dans `sava-manifest.json`.
+
+Les choix de conception doivent suivre la recherche documentée dans `docs/BONNES_PRATIQUES.md` : collecte en allowlist, état reproductible, contrôles non interactifs, audit avant écriture, sauvegarde avant remplacement et journalisation sans valeur sensible.
 
 ## Validation
 

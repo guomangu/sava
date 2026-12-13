@@ -1,0 +1,49 @@
+# Bonnes pratiques pour Sava
+
+Cette note synthétise des documentations primaires consultées pendant la conception. Elle compare des principes et des formats; Sava reste un outil Fedora autonome en Bash et Python standard, sans reprendre de code tiers.
+
+## État déclaratif et répétabilité
+
+- Décrire l’état souhaité plutôt qu’une suite de commandes opaque. Rendre l’application idempotente : une deuxième exécution sur un état déjà restauré ne le modifie pas. C’est le principe retenu par Ansible pour ses tâches idempotentes. [Introduction aux playbooks Ansible](https://docs.ansible.com/projects/ansible/latest/user_guide/playbooks_intro.html)
+- Trier les listes et sérialiser le JSON avec une version de schéma explicite. L’export doit produire les mêmes octets sur une machine inchangée.
+- Garder un mode simulation pur. Le mode check d’Ansible n’applique aucun changement; Sava doit de même séparer nettement le calcul du plan et son exécution réelle. [Modes check et diff d’Ansible](https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_checkmode.html)
+- Utiliser des substitutions de chemins et de versions pour rendre les réglages indépendants du nom de compte et de la version Fedora source.
+
+## Collecte limitée et secrets
+
+- Partir d’allowlists explicites. Ne pas parcourir le dossier personnel récursivement : les profils de navigateur, données applicatives, historiques, identifiants, caches, dépôts et fichiers personnels restent hors du manifeste.
+- Ne pas écrire de valeurs sensibles dans les rapports ou les logs. OWASP recommande d’exclure des journaux les jetons, mots de passe, données personnelles et éléments équivalents, et de nettoyer les événements avant leur émission. [OWASP Secrets Management](https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html), [OWASP Logging](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet)
+- Assainir chaque champ avant sérialisation, puis auditer le fichier entier avant remplacement atomique. Un faux secret dans les tests doit bloquer l’export; la valeur de test ne doit jamais être affichée.
+- N’exporter que des textes de configuration et les identifiants de logiciels. Ne pas copier des poids de modèles, images ou volumes de conteneurs, profils ou fichiers multimédias.
+
+## Application réversible
+
+- Prendre un backup daté de chaque destination existante avant de la remplacer. Conserver les permissions et ne pas suivre de lien symbolique vers un chemin hors du dossier utilisateur.
+- Produire le nouveau manifeste dans un staging local au même système de fichiers, l’auditer, puis le publier avec `os.replace`, dont le remplacement POSIX est atomique. [Documentation Python de `os.replace`](https://docs.python.org/3/library/os.html#os.replace)
+- Calculer les changements sans afficher de contenu de fichier par défaut. Les contenus de configuration peuvent contenir des valeurs privées; un résumé des chemins et statuts est plus sûr qu’un diff brut. Le diff peut être proposé uniquement en mode dry-run avec masquage.
+- Continuer les modules indépendants après un échec et rendre un état distinct `OK`, `PARTIAL`, `SKIPPED` ou `FAILED`, avec une cause expurgée.
+
+## Fedora et GNOME
+
+- Utiliser DNF5 pour distinguer les paquets demandés des dépendances (`repoquery --userinstalled`) et garder en tête que le résultat peut inclure des groupes et des raisons d’installation inconnues. Résoudre les noms sur la version cible plutôt que figer des versions Fedora source. [DNF5 `repoquery`](https://dnf5.readthedocs.io/en/latest/commands/repoquery.8.html), [migration depuis DNF4](https://dnf5.readthedocs.io/en/latest/changes_from_dnf4.7.html)
+- Traiter chaque dépôt tiers comme une source de confiance distincte. Préserver la vérification des paquets signés et ne pas importer de dépôt arbitraire ou désactiver GPG. En cas de dépôt inconnu ou de clé nécessitant une confirmation, signaler un état partiel sans demander d’intervention. [Configuration DNF5 et options GPG](https://github.com/rpm-software-management/dnf5/blob/main/doc/dnf5.conf.5.rst)
+- Enregistrer séparément la portée `--user` / `--system` des remotes et applications Flatpak; la portée change leur visibilité et leurs effets. Utiliser les commandes Flatpak plutôt que modifier directement sa base de données. [Documentation d’usage Flatpak](https://docs.flatpak.org/en/latest/using-flatpak.html), [référence de commandes Flatpak](https://docs.flatpak.org/en/latest/flatpak-command-reference.html)
+- Filtrer l’export `dconf` à des réglages de bureau explicitement autorisés. GNOME expose de nombreux réglages utilisateur via dconf, donc un dump complet sans filtrage peut être trop large. [Guide GNOME dconf](https://help.gnome.org/system-admin-guide/dconf.html)
+- Résoudre les extensions GNOME selon la version cible et consigner celles qui ne sont pas compatibles; ne jamais télécharger ni importer une session de navigateur pour les installer.
+
+## Exécution sans invite
+
+- Après le lancement, fournir les réponses non interactives propres à chaque gestionnaire (`-y`, `--noninteractive`, stdin fermé) et ne jamais lancer une commande qui attend un secret ou une saisie.
+- Pour une action privilégiée, tenter uniquement une élévation non interactive (`sudo -n`). Si elle échoue, consigner le module comme partiel et continuer sans modifier la règle sudo ni attendre une saisie. Cette limite est nécessaire pour respecter l’absence d’interaction.
+- Les transferts et téléchargements doivent valider TLS et les signatures disponibles. Ne pas automatiser l’acceptation d’une nouvelle clé de dépôt, d’un compte, d’un CAPTCHA ou d’un avertissement de sécurité.
+- Une décision qui exige une identité ou un secret est hors du manifeste et reste volontairement non automatisée.
+
+## Modèles comparés
+
+- Ansible apporte les idées d’idempotence, de mode check et de bilan d’exécution, sans imposer Ansible comme dépendance à Sava. [Playbooks Ansible](https://docs.ansible.com/projects/ansible/latest/user_guide/playbooks_intro.html)
+- chezmoi documente les templates pour adapter des fichiers à plusieurs machines et les règles d’exclusion; Sava retient ces idées tout en refusant le stockage de secrets dans le dépôt. [Usage de chezmoi](https://www.chezmoi.io/user-guide/frequently-asked-questions/usage/), [conception de chezmoi](https://www.chezmoi.io/user-guide/frequently-asked-questions/design/)
+- Topgrade automatise la mise à jour de plusieurs gestionnaires; Sava ne copie pas ses mécanismes, mais exporte les outils déclarés et laisse leurs versions se résoudre sur la cible. [Dépôt Topgrade](https://github.com/topgrade-rs/topgrade)
+
+## Conséquence pour Sava
+
+Le lancement de `export.sh` ou `import.sh` est la seule action requise par défaut. Sava fait les vérifications, la collecte ou l’application, les backups et le rapport sans questions. Si une permission système, un paquet introuvable, une extension incompatible ou une source non vérifiable empêche une étape, le rapport décrit l’écart sans afficher de secret ni bloquer les autres tâches.
