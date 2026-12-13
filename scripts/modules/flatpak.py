@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import shutil
 import subprocess
 import tomllib
 from pathlib import Path
@@ -26,6 +27,20 @@ def _enabled() -> bool:
         return False
     section = config.get("modules", {}).get("flatpak", {})
     return bool(section.get("enabled", True)) if isinstance(section, dict) else False
+
+
+def _permission_overrides_requested(context: Mapping[str, Any]) -> bool:
+    sync = context.get("sync", {})
+    modules = sync.get("modules", {}) if isinstance(sync, Mapping) else {}
+    section = modules.get("flatpak", {}) if isinstance(modules, Mapping) else {}
+    return isinstance(section, Mapping) and section.get("collect_permission_overrides") is True
+
+
+def _available(context: Mapping[str, Any]) -> bool:
+    override = context.get("available_tools")
+    if isinstance(override, Mapping):
+        return override.get("flatpak") is True
+    return shutil.which("flatpak") is not None
 
 
 def _run(
@@ -153,7 +168,7 @@ def collect(context: Mapping[str, Any]) -> tuple[dict[str, Any], int, str]:
 
     remotes: list[dict[str, str]] = []
     apps: list[dict[str, str]] = []
-    partial = False
+    partial = _permission_overrides_requested(context)
     any_available = False
     for scope in ("user", "system"):
         scope_remotes, scope_apps, complete = _collect_scope(context, scope)
@@ -175,11 +190,20 @@ def collect(context: Mapping[str, Any]) -> tuple[dict[str, Any], int, str]:
         "permission_overrides": [],
     }
     if not any_available:
-        return payload, 10, "Flatpak inventory unavailable"
+        if _available(context):
+            return payload, 20, "Flatpak commands failed; inventory unavailable"
+        return payload, 10, "Flatpak unavailable; inventory skipped"
     detail = f"{len(apps)} apps and {len(remotes)} safe remotes; permission overrides skipped for safety"
     if partial:
-        detail += "; some scopes unavailable"
-    return payload, 20, detail
+        if _permission_overrides_requested(context):
+            detail += "; permission override collection is not supported by policy"
+        if any_available and not _permission_overrides_requested(context):
+            detail += "; some scopes unavailable"
+        return payload, 20, detail
+    # Permission overrides are deliberately omitted: the command can encode
+    # host paths and broaden sandbox access. Their intentional omission is not
+    # a failed inventory when both app/remotes scopes were collected.
+    return payload, 0, detail
 
 
 def _valid_payload(payload: Mapping[str, Any]) -> tuple[list[dict[str, str]], list[dict[str, str]]]:

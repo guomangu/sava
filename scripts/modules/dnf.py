@@ -349,20 +349,32 @@ def collect(context: Mapping[str, Any]) -> tuple[dict[str, Any], int, str]:
 
     package_result = _run(
         context,
-        [dnf, "repoquery", "--userinstalled", "--qf", "%{name}"],
+        # DNF5 does not append a separator between result rows. Request an
+        # explicit newline so a real multi-package inventory stays parseable.
+        [dnf, "repoquery", "--userinstalled", "--qf", "%{name}\\n"],
     )
     if package_result.returncode != 0:
         return {"packages": [], "third_party_repository_ids": []}, 10, "DNF5 inventory unavailable"
-    packages = sorted(
-        {name for line in package_result.stdout.splitlines() if (name := _package_name(line))}
-    )
+    packages: set[str] = set()
+    malformed_rows = False
+    for line in package_result.stdout.splitlines():
+        candidate = line.strip()
+        if not candidate:
+            continue
+        if not _NAME_RE.fullmatch(candidate):
+            malformed_rows = True
+            continue
+        name = _package_name(candidate)
+        if name is not None:
+            packages.add(name)
+    ordered_packages = sorted(packages)
 
     # Ask DNF5 for the effective repo IDs only. Never walk a repo directory:
     # Fedora 45's packaged definitions live under /usr/share/dnf5/repos.d.
     repo_ids, list_available = _list_enabled_repo_ids(context, dnf)
     third_party_ids = sorted({item for repo_id in repo_ids if (item := _repo_id(repo_id))})
     payload = {
-        "packages": packages,
+        "packages": ordered_packages,
         # IDs are informational only. Import intentionally never enables an
         # unverified third-party repository or copies its source config.
         "third_party_repository_ids": third_party_ids,
@@ -370,7 +382,9 @@ def collect(context: Mapping[str, Any]) -> tuple[dict[str, Any], int, str]:
     }
     if not list_available:
         return payload, 20, "packages collected; effective repository inventory unavailable"
-    return payload, 0, f"{len(packages)} package names; {len(third_party_ids)} third-party repo IDs"
+    if malformed_rows:
+        return payload, 20, "package inventory contained invalid rows; invalid values omitted"
+    return payload, 0, f"{len(ordered_packages)} package names; {len(third_party_ids)} third-party repo IDs"
 
 
 def apply(payload: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, str]:
