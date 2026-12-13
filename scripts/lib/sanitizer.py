@@ -56,6 +56,11 @@ _IDENTITY_KEYS = {
 _EMAIL_RE = re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b")
 _HOME_RE = re.compile(r"(?<![A-Za-z0-9_.-])/(?:home|Users)/[^/\s\"']+")
 _SAFE_COMPONENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_USERNAME_VALUE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}$")
+_HOSTNAME_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+_HOSTNAME_VALUE_RE = re.compile(
+    r"^(?=.{1,253}$)" + _HOSTNAME_LABEL + r"(?:\." + _HOSTNAME_LABEL + r")*$"
+)
 _DROP = object()
 
 
@@ -131,6 +136,51 @@ def _replace_home(text: str, home: str | None, token: str) -> str:
     return pattern.sub(lambda _match: token, text)
 
 
+def _validate_source_identity(value: str | None, kind: str) -> str | None:
+    """Validate an ephemeral identity value without including it in errors."""
+
+    if value is None:
+        return None
+    validator = _USERNAME_VALUE_RE if kind == "username" else _HOSTNAME_VALUE_RE
+    if not isinstance(value, str) or not validator.fullmatch(value):
+        raise SanitizationError(f"Identité source {kind} invalide; assainissement annulé.")
+    return value
+
+
+def _validated_identities(
+    source_username: str | None,
+    source_hostname: str | None,
+) -> tuple[str | None, str | None]:
+    username = _validate_source_identity(source_username, "username")
+    hostname = _validate_source_identity(source_hostname, "hostname")
+    if username is not None and hostname is not None and username.casefold() == hostname.casefold():
+        raise SanitizationError("Identités source ambiguës; assainissement annulé.")
+    return username, hostname
+
+
+def _identity_pattern(value: str, kind: str) -> re.Pattern[str]:
+    # Treat punctuation valid in an identity as part of the token, so e.g.
+    # user `ann` does not match inside `channel` or `annex`.
+    if kind == "username":
+        boundary_chars = "A-Za-z0-9_.-"
+    elif kind == "hostname" and "." not in value:
+        # A short host may be embedded as a DNS label in its FQDN.
+        boundary_chars = "A-Za-z0-9-"
+    else:
+        boundary_chars = "A-Za-z0-9.-"
+    return re.compile(
+        rf"(?<![{boundary_chars}]){re.escape(value)}(?![{boundary_chars}])",
+        re.IGNORECASE,
+    )
+
+
+def _replace_identity(text: str, value: str | None, token: str, kind: str) -> str:
+    if value is None:
+        return text
+    pattern = _identity_pattern(value, kind)
+    return pattern.sub(lambda _match: token, text)
+
+
 def _replace_fedora_version(text: str, version: str | int | None, token: str) -> str:
     if version is None:
         return text
@@ -153,7 +203,13 @@ def _normalized_text(
     home: str | os.PathLike[str] | None,
     fedora_version: str | int | None,
     rules: dict[str, Any],
+    source_username: str | None,
+    source_hostname: str | None,
 ) -> str:
+    if _EMAIL_RE.search(text):
+        # A scrub marker could invalidate a login-oriented setting or still
+        # bind it to a personal account. Drop the whole config item instead.
+        raise SanitizationError("Adresse email détectée; assainissement annulé.")
     identity = _identity_rules(rules)
     home_token = str(identity.get("home_token", "{{HOME}}"))
     fedora_token = str(identity.get("fedora_version_token", "{{FEDORA_VERSION}}"))
@@ -161,6 +217,8 @@ def _normalized_text(
         text = _replace_home(text, _configured_home(home), home_token)
     if fedora_version is not None:
         text = _replace_fedora_version(text, fedora_version, fedora_token)
+    text = _replace_identity(text, source_username, "{{USER}}", "username")
+    text = _replace_identity(text, source_hostname, "{{HOSTNAME}}", "hostname")
     return text
 
 
@@ -248,6 +306,8 @@ def sanitize_text(
     fedora_version: str | int | None = None,
     rules: dict[str, Any] | None = None,
     format_hint: str | None = None,
+    source_username: str | None = None,
+    source_hostname: str | None = None,
 ) -> str:
     """Normalize known machine-specific text without reading any files.
 
@@ -258,6 +318,7 @@ def sanitize_text(
 
     if not isinstance(text, str):
         raise TypeError("Le texte à assainir doit être une chaîne.")
+    source_username, source_hostname = _validated_identities(source_username, source_hostname)
     effective_rules = _rules_or_default(rules)
     normalized_hint = (format_hint or "").casefold().lstrip(".")
     if normalized_hint in {"gitconfig", "git_config", "git"}:
@@ -269,6 +330,8 @@ def sanitize_text(
         home=home,
         fedora_version=fedora_version,
         rules=effective_rules,
+        source_username=source_username,
+        source_hostname=source_hostname,
     )
 
 
@@ -295,9 +358,12 @@ def sanitize_value(
     fedora_version: str | int | None = None,
     rules: dict[str, Any] | None = None,
     format_hint: str | None = None,
+    source_username: str | None = None,
+    source_hostname: str | None = None,
 ) -> Any:
     """Recursively sanitize JSON-compatible values and discard unsafe keys."""
 
+    source_username, source_hostname = _validated_identities(source_username, source_hostname)
     effective_rules = _rules_or_default(rules)
     if isinstance(value, str):
         return sanitize_text(
@@ -306,6 +372,8 @@ def sanitize_value(
             fedora_version=fedora_version,
             rules=effective_rules,
             format_hint=format_hint,
+            source_username=source_username,
+            source_hostname=source_hostname,
         )
     if isinstance(value, dict):
         sanitized: dict[str, Any] = {}
@@ -327,6 +395,8 @@ def sanitize_value(
                 home=home,
                 fedora_version=fedora_version,
                 rules=effective_rules,
+                source_username=source_username,
+                source_hostname=source_hostname,
             )
             sanitized[clean_key] = sanitize_value(
                 child,
@@ -334,6 +404,8 @@ def sanitize_value(
                 fedora_version=fedora_version,
                 rules=effective_rules,
                 format_hint=dotfile_format if key == "content" else None,
+                source_username=source_username,
+                source_hostname=source_hostname,
             )
         return sanitized
     if isinstance(value, list):
@@ -345,6 +417,8 @@ def sanitize_value(
                 home=home,
                 fedora_version=fedora_version,
                 rules=effective_rules,
+                source_username=source_username,
+                source_hostname=source_hostname,
             )) is not _DROP
         ]
     if isinstance(value, tuple):
@@ -353,6 +427,8 @@ def sanitize_value(
             home=home,
             fedora_version=fedora_version,
             rules=effective_rules,
+            source_username=source_username,
+            source_hostname=source_hostname,
         )
     if value is None or isinstance(value, (bool, int, float)):
         return value
@@ -366,7 +442,13 @@ def _finding_location(location: str) -> str:
     return location
 
 
-def _pattern_findings(text: str, location: str, rules: dict[str, Any]) -> list[Finding]:
+def _pattern_findings(
+    text: str,
+    location: str,
+    rules: dict[str, Any],
+    source_username: str | None,
+    source_hostname: str | None,
+) -> list[Finding]:
     findings: list[Finding] = []
     seen: set[str] = set()
     for item in rules.get("secret_patterns", []):
@@ -394,31 +476,58 @@ def _pattern_findings(text: str, location: str, rules: dict[str, Any]) -> list[F
     # source HOME has first been normalized to {{HOME}} by sanitize_text.
     if _HOME_RE.search(text) and "absolute_home_path" not in seen:
         findings.append(Finding(_finding_location(location), "absolute_home_path"))
+    if source_username is not None and _identity_pattern(source_username, "username").search(text):
+        findings.append(Finding(_finding_location(location), "source_username"))
+    if source_hostname is not None and _identity_pattern(source_hostname, "hostname").search(text):
+        findings.append(Finding(_finding_location(location), "source_hostname"))
     return findings
 
 
-def _safe_key_for_location(key: str) -> str:
-    if len(key) > 80 or not _SAFE_COMPONENT_RE.fullmatch(key):
+def _safe_key_for_location(
+    key: str,
+    source_username: str | None = None,
+    source_hostname: str | None = None,
+) -> str:
+    if (
+        len(key) > 80
+        or not _SAFE_COMPONENT_RE.fullmatch(key)
+        or (source_username is not None and _identity_pattern(source_username, "username").search(key))
+        or (source_hostname is not None and _identity_pattern(source_hostname, "hostname").search(key))
+    ):
         return "[key]"
     return key
 
 
-def _audit_value(value: Any, rules: dict[str, Any], location: str) -> list[Finding]:
+def _audit_value(
+    value: Any,
+    rules: dict[str, Any],
+    location: str,
+    source_username: str | None,
+    source_hostname: str | None,
+) -> list[Finding]:
     findings: list[Finding] = []
     if isinstance(value, str):
-        return _pattern_findings(value, location, rules)
+        return _pattern_findings(value, location, rules, source_username, source_hostname)
     if isinstance(value, dict):
         for key, child in value.items():
             key_text = str(key)
-            child_location = f"{location}.{_safe_key_for_location(key_text)}"
+            child_location = (
+                f"{location}.{_safe_key_for_location(key_text, source_username, source_hostname)}"
+            )
             if _sensitive_key(key_text, rules):
                 findings.append(Finding(_finding_location(child_location), "sensitive_key"))
-            findings.extend(_pattern_findings(key_text, child_location, rules))
-            findings.extend(_audit_value(child, rules, child_location))
+            findings.extend(
+                _pattern_findings(key_text, child_location, rules, source_username, source_hostname)
+            )
+            findings.extend(
+                _audit_value(child, rules, child_location, source_username, source_hostname)
+            )
     elif isinstance(value, (list, tuple)):
         for index, child in enumerate(value):
             child_location = f"{location}[{index}]"
-            findings.extend(_audit_value(child, rules, child_location))
+            findings.extend(
+                _audit_value(child, rules, child_location, source_username, source_hostname)
+            )
     elif isinstance(value, float) and not math.isfinite(value):
         findings.append(Finding(_finding_location(location), "non_finite_number"))
     elif value is not None and not isinstance(value, (bool, int, float)):
@@ -426,11 +535,17 @@ def _audit_value(value: Any, rules: dict[str, Any], location: str) -> list[Findi
     return findings
 
 
-def audit_value(value: Any, rules: dict[str, Any] | None = None) -> list[Finding]:
+def audit_value(
+    value: Any,
+    rules: dict[str, Any] | None = None,
+    source_username: str | None = None,
+    source_hostname: str | None = None,
+) -> list[Finding]:
     """Audit an arbitrary value without returning matched values or excerpts."""
 
     effective_rules = _rules_or_default(rules)
-    findings = _audit_value(value, effective_rules, "$")
+    source_username, source_hostname = _validated_identities(source_username, source_hostname)
+    findings = _audit_value(value, effective_rules, "$", source_username, source_hostname)
     return _dedupe_findings(findings)
 
 
@@ -495,6 +610,8 @@ def _audit_dotfiles(
     manifest: dict[str, Any],
     rules: dict[str, Any],
     sync_rules: dict[str, Any],
+    source_username: str | None,
+    source_hostname: str | None,
 ) -> list[Finding]:
     findings: list[Finding] = []
     dotfiles = manifest.get("dotfiles")
@@ -518,7 +635,7 @@ def _audit_dotfiles(
         if safe_path in seen_paths:
             findings.append(Finding(f"{base_location}.path", "duplicate_dotfile_path"))
         seen_paths.add(safe_path)
-        if allow_set and safe_path not in allow_set:
+        if safe_path not in allow_set:
             findings.append(Finding(f"{base_location}.path", "dotfile_not_allowlisted"))
         if _path_is_denied(safe_path, rules, sync_rules):
             findings.append(Finding(f"{base_location}.path", "dotfile_denied"))
@@ -535,7 +652,15 @@ def _audit_dotfiles(
             findings.extend(_audit_gitconfig(content, rules, f"{base_location}.content"))
         elif fmt == "npmrc":
             findings.extend(_audit_npmrc(content, rules, f"{base_location}.content"))
-        findings.extend(_pattern_findings(content, f"{base_location}.content", rules))
+        findings.extend(
+            _pattern_findings(
+                content,
+                f"{base_location}.content",
+                rules,
+                source_username,
+                source_hostname,
+            )
+        )
         mode = entry.get("mode")
         if mode is not None and mode not in {0o600, 0o644, 384, 420}:
             findings.append(Finding(f"{base_location}.mode", "unsafe_file_mode"))
@@ -606,9 +731,12 @@ def audit_manifest(
     manifest: Any,
     rules: dict[str, Any] | None = None,
     sync_rules: dict[str, Any] | None = None,
+    source_username: str | None = None,
+    source_hostname: str | None = None,
 ) -> list[Finding]:
     """Audit the complete portable shape and all strings before publication."""
 
+    source_username, source_hostname = _validated_identities(source_username, source_hostname)
     effective_rules = _rules_or_default(rules)
     if sync_rules is None:
         maybe_sync = effective_rules.get("sync", {})
@@ -618,7 +746,8 @@ def audit_manifest(
         return [Finding("$", "manifest_not_object")]
     allowed_top = {"schema_version", "source", "modules", "dotfiles"}
     for key in set(manifest) - allowed_top:
-        findings.append(Finding(f"$.{_safe_key_for_location(str(key))}", "unknown_manifest_field"))
+        safe_key = _safe_key_for_location(str(key), source_username, source_hostname)
+        findings.append(Finding(f"$.{safe_key}", "unknown_manifest_field"))
     if manifest.get("schema_version") != 1:
         findings.append(Finding("$.schema_version", "unsupported_schema_version"))
     source = manifest.get("source")
@@ -627,14 +756,23 @@ def audit_manifest(
     else:
         source_fields = {"os_family", "fedora_release", "arch"}
         for key in set(source) - source_fields:
-            findings.append(Finding(f"$.source.{_safe_key_for_location(str(key))}", "non_neutral_source_field"))
+            safe_key = _safe_key_for_location(str(key), source_username, source_hostname)
+            findings.append(Finding(f"$.source.{safe_key}", "non_neutral_source_field"))
         for key in source_fields & set(source):
             if not isinstance(source[key], (str, int)):
                 findings.append(Finding(f"$.source.{key}", "invalid_source_value"))
     if not isinstance(manifest.get("modules"), dict):
         findings.append(Finding("$.modules", "invalid_modules_object"))
-    findings.extend(_audit_dotfiles(manifest, effective_rules, sync_rules))
-    findings.extend(_audit_value(manifest, effective_rules, "$"))
+    findings.extend(
+        _audit_dotfiles(
+            manifest,
+            effective_rules,
+            sync_rules,
+            source_username,
+            source_hostname,
+        )
+    )
+    findings.extend(_audit_value(manifest, effective_rules, "$", source_username, source_hostname))
     return _dedupe_findings(findings)
 
 
