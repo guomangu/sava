@@ -70,6 +70,15 @@ MODULE_FILE_NAMES = {
     "gnome": "gnome.py",
     "dotfiles_and_shell": "dotfiles_and_shell.py",
     "node": "node.py",
+    "python": "python.py",
+    "rust": "rust.py",
+    "go_and_langs": "go_and_langs.py",
+    "ide_and_editors": "ide_and_editors.py",
+    "containers": "containers.py",
+    "ai_and_cli": "ai_and_cli.py",
+    "extra_pkg_managers": "extra_pkg_managers.py",
+    "git_repos": "git_repos.py",
+    "system_extras": "system_extras.py",
 }
 DEFAULT_MODULE_ORDER = tuple(MODULE_FILE_NAMES)
 STATUS_BY_CODE = {0: "OK", 10: "SKIPPED", 20: "PARTIAL", 1: "FAILED"}
