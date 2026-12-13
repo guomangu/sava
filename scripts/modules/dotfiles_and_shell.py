@@ -27,6 +27,27 @@ except ImportError:  # Running the module file directly.
 
 
 _SHELL_NAME_RE = re.compile(r"^[a-zA-Z0-9_.+-]{1,64}$")
+_SKIP_REASONS = (
+    "content_audit",
+    "unreadable_or_oversized",
+    "symlink_or_nonfile",
+    "binary",
+    "denylisted",
+    "empty_after_policy",
+)
+
+
+def _skip_reason_counts(skipped: Sequence[tuple[str, str]]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for _path, reason in skipped:
+        safe_reason = reason if reason in _SKIP_REASONS else "other_rejected"
+        counts[safe_reason] = counts.get(safe_reason, 0) + 1
+    return counts
+
+
+def _skip_reason_summary(counts: Mapping[str, int]) -> str:
+    order = (*_SKIP_REASONS, "other_rejected")
+    return ", ".join(f"{reason}={counts[reason]}" for reason in order if counts.get(reason, 0))
 
 
 def _home(context: Mapping[str, Any]) -> str | os.PathLike[str] | None:
@@ -84,14 +105,18 @@ def collect(context: Mapping[str, Any]) -> tuple[dict[str, Any], int, str]:
         return {"shell": _shell_name(context), "dotfiles": []}, 1, "Collecte des préférences indisponible."
 
     payload = {"shell": _shell_name(context), "dotfiles": entries}
-    nonportable = sum(reason == "empty_after_policy" for _path, reason in skipped)
-    rejected = len(skipped) - nonportable
+    reason_counts = _skip_reason_counts(skipped)
+    nonportable = reason_counts.get("empty_after_policy", 0)
+    rejected = sum(count for reason, count in reason_counts.items() if reason != "empty_after_policy")
+    reasons = _skip_reason_summary(reason_counts)
     if rejected:
         detail = f"{len(entries)} fichier(s) collecté(s); {rejected} fichier(s) refusé(s) par les contrôles de sécurité."
+        if reasons:
+            detail += f" Raisons: {reasons}."
         return payload, 20, detail
     detail = f"{len(entries)} fichier(s) de configuration autorisé(s) collecté(s)."
     if nonportable:
-        detail += f" {nonportable} fichier(s) sans réglage portable après normalisation omis; aucun contenu brut conservé."
+        detail += f" Omissions: {reasons}; aucun contenu brut conservé."
     return payload, 0, detail
 
 
