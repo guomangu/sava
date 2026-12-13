@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import copy
+import io
 import json
 import subprocess
 import sys
 import tempfile
 import tomllib
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -327,7 +329,8 @@ class DotfileAndEditorOmissionTests(unittest.TestCase):
             payload, code, detail = ide_and_editors.collect(context)
 
         self.assertEqual(code, 20)
-        self.assertIn("json_value_rejected=1", detail)
+        self.assertIn("audit absolute home path: 1", detail)
+        self.assertIn("audit motif sensible: 1", detail)
         self.assertEqual(len(payload["settings"]), 1)
         safe_document = json.loads(payload["settings"][0]["content"])
         self.assertEqual(safe_document, {"fontSize": 14, "formatOnSave": True})
@@ -342,7 +345,7 @@ class DotfileAndEditorOmissionTests(unittest.TestCase):
         sync["dotfiles"]["allow"] = sorted(set(sync["dotfiles"]["allow"]) | {setting})
         email = "j5-fixture-person@example.invalid"
         secret = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-        document = {"fontSize": 15, "userEmail": email, "accessToken": secret}
+        document = {"fontSize": 15, "contactLabel": email, "accessToken": secret}
 
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory) / "fixture-home"
@@ -353,7 +356,8 @@ class DotfileAndEditorOmissionTests(unittest.TestCase):
             payload, code, detail = ide_and_editors.collect(context)
 
         self.assertEqual(code, 20)
-        self.assertRegex(detail, r"json_value_rejected=[1-9][0-9]*")
+        self.assertIn("audit personal email: 1", detail)
+        self.assertIn("audit sensitive key: 1", detail)
         self.assertEqual(len(payload["settings"]), 1)
         safe_document = json.loads(payload["settings"][0]["content"])
         self.assertEqual(safe_document, {"fontSize": 15})
@@ -361,6 +365,85 @@ class DotfileAndEditorOmissionTests(unittest.TestCase):
         self.assertNotIn(secret, repr(payload) + detail)
         for marker in (setting, context["source_username"], context["source_hostname"], str(context["home"])):
             self.assertNotIn(marker, detail)
+
+    def test_ide_json_audit_counts_fixed_categories_without_disclosing_findings(self) -> None:
+        setting = ".config/zed/settings.json"
+        sync = _read_sync()
+        sync["modules"]["ide_and_editors"]["editor_settings_allow"] = [setting]
+        sync["dotfiles"]["allow"] = sorted(set(sync["dotfiles"]["allow"]) | {setting})
+        email = "j5-audit-contact@example.invalid"
+        external_path = "/home/other-user/workspaces/j5-audit-private"
+        secret = "j5-audit-secret-marker-ABCDEF012345"
+        sensitive_key = "client_secret_fixture_key"
+
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / "fixture-home"
+            settings_path = home / setting
+            settings_path.parent.mkdir(parents=True)
+            context = _context(home, available_tools=set(), sync=sync)
+            context["rules"] = copy.deepcopy(context["rules"])
+            context["rules"]["secret_patterns"] = [
+                *context["rules"].get("secret_patterns", []),
+                {
+                    "name": "fixture_secret_marker_rule",
+                    "regex": r"\bj5-audit-secret-marker-[A-Z0-9]{12}\b",
+                },
+            ]
+            source_home_value = str(home / "projects" / "portable")
+            document = {
+                "fontSize": 17,
+                "lastProject": source_home_value,
+                "contactLabel": email,
+                "workspacePath": external_path,
+                "releaseLabel": secret,
+                sensitive_key: "j5-sensitive-key-value-61",
+                "sourceOwnerLabel": context["source_username"],
+                "sourceMachineLabel": context["source_hostname"],
+            }
+            settings_path.write_text(json.dumps(document), encoding="utf-8")
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                payload, code, detail = ide_and_editors.collect(context)
+
+        self.assertEqual(code, 20)
+        self.assertEqual(len(payload["settings"]), 1)
+        safe_document = json.loads(payload["settings"][0]["content"])
+        self.assertEqual(
+            safe_document,
+            {
+                "fontSize": 17,
+                "lastProject": "{{HOME}}/projects/portable",
+                "sourceOwnerLabel": "{{USER}}",
+                "sourceMachineLabel": "{{HOSTNAME}}",
+            },
+        )
+        self.assertIn("audit personal email: 1", detail)
+        self.assertIn("audit absolute home path: 1", detail)
+        # Counters represent audit hits: an external home path also matches
+        # the configured source_home_path rule, grouped as a sensitive pattern.
+        self.assertIn("audit motif sensible: 2", detail)
+        self.assertIn("audit sensitive key: 1", detail)
+        self.assertNotIn("fixture_secret_marker_rule", detail)
+        combined_output = repr(payload) + detail + stdout.getvalue() + stderr.getvalue()
+        for marker in (
+            email,
+            external_path,
+            secret,
+            sensitive_key,
+            "j5-sensitive-key-value-61",
+            context["source_username"],
+            context["source_hostname"],
+            source_home_value,
+            "source_home_path",
+            "personal_email",
+            "absolute_home_path",
+            "secret pattern",
+            "fixture_secret_marker_rule",
+        ):
+            self.assertNotIn(marker, combined_output)
+        self.assertEqual(payload["settings"][0]["path"], setting)
+        self.assertNotIn(setting, detail + stdout.getvalue() + stderr.getvalue())
 
     def test_ide_invalid_json_is_rejected_as_a_whole_without_echoing_content(self) -> None:
         setting = ".config/zed/settings.json"
@@ -381,7 +464,7 @@ class DotfileAndEditorOmissionTests(unittest.TestCase):
                 payload, code, detail = ide_and_editors.collect(context)
 
             self.assertEqual(code, 20)
-            self.assertIn("json_value_rejected=1", detail)
+            self.assertIn("audit other audit: 1", detail)
             self.assertEqual(payload["settings"], [])
             for redaction in (setting, marker, context["source_username"], context["source_hostname"], str(context["home"])):
                 self.assertNotIn(redaction, repr(payload) + detail)
@@ -406,7 +489,7 @@ class DotfileAndEditorOmissionTests(unittest.TestCase):
             payload, code, detail = ide_and_editors.collect(context)
 
         self.assertEqual(code, 20)
-        self.assertRegex(detail, r"json_value_rejected=[1-9][0-9]*")
+        self.assertIn("audit sensitive key: 2", detail)
         self.assertEqual(payload["settings"], [])
         self.assertTrue(all(entry.get("content") != "{}" for entry in payload["settings"]))
         self.assertNotIn(email, repr(payload) + detail)
@@ -447,6 +530,7 @@ class DotfileAndEditorOmissionTests(unittest.TestCase):
             context = _context(source_home, available_tools=set(), sync=sync)
             payload, code, detail = ide_and_editors.collect(context)
             self.assertEqual(code, 0, detail)
+            self.assertNotIn("audit ", detail)
             self.assertEqual(len(payload["settings"]), 1)
             normalized = json.loads(payload["settings"][0]["content"])
             self.assertEqual(normalized["lastProject"], "{{HOME}}/projects/sava")
@@ -477,7 +561,8 @@ class DotfileAndEditorOmissionTests(unittest.TestCase):
 
         self.assertEqual(code, 20)
         self.assertEqual(payload["settings"], [])
-        self.assertIn("json_value_rejected=1", detail)
+        self.assertIn("audit absolute home path: 1", detail)
+        self.assertIn("audit motif sensible: 1", detail)
         for marker in (setting, sentinel, "source-user", str(context["home"])):
             self.assertNotIn(marker, repr(payload) + detail)
 
