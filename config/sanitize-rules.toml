@@ -1,0 +1,240 @@
+# Règles partagées d’assainissement et d’audit du manifeste.
+
+[identity]
+home_token = "{{HOME}}"
+fedora_version_token = "{{FEDORA_VERSION}}"
+normalize_home_paths = true
+exclude_source_username = true
+exclude_source_hostname = true
+exclude_git_email = true
+
+[denylist]
+# Toutes les valeurs de chemin sont relatives au HOME et doivent être rejetées
+# avant ouverture. Les listes ne sont pas des motifs de découverte.
+paths = [
+  ".ssh",
+  ".gnupg",
+  ".pki",
+  ".password-store",
+  ".local/share/keyrings",
+  ".local/share/kwalletd",
+  ".local/share/flatpak",
+  ".local/share/atuin",
+  ".var/app",
+  ".config/google-chrome",
+  ".config/chromium",
+  ".config/BraveSoftware",
+  ".config/vivaldi",
+  ".config/microsoft-edge",
+  ".mozilla",
+  ".aws",
+  ".kube",
+  ".docker/config.json",
+  ".config/gh/hosts.yml",
+  ".netrc",
+  ".pypirc",
+  ".cargo/credentials",
+  ".cargo/credentials.toml",
+  ".config/composer/auth.json",
+  ".npmrc",
+  ".bash_history",
+  ".zsh_history",
+  ".local/share/Trash",
+]
+
+patterns = [
+  ".env",
+  ".env.*",
+  "*secret*",
+  "*token*",
+  "*credential*",
+  "*password*",
+  "*_history",
+  "wallet*.json",
+  "id_rsa*",
+  "id_ed25519*",
+]
+
+extensions = [
+  ".key",
+  ".pem",
+  ".p12",
+  ".pfx",
+  ".kdbx",
+  ".sqlite",
+  ".sqlite3",
+  ".db",
+  ".mp4",
+  ".m4v",
+  ".mkv",
+  ".mov",
+  ".avi",
+  ".webm",
+  ".mp3",
+  ".m4a",
+  ".aac",
+  ".flac",
+  ".wav",
+  ".ogg",
+  ".opus",
+  ".jpg",
+  ".jpeg",
+  ".png",
+  ".gif",
+  ".webp",
+  ".heic",
+  ".raw",
+  ".pdf",
+  ".odt",
+  ".doc",
+  ".docx",
+  ".xls",
+  ".xlsx",
+  ".ppt",
+  ".pptx",
+]
+
+directories = [
+  ".ssh",
+  ".gnupg",
+  ".pki",
+  ".var",
+  ".cache",
+  ".local/share/keyrings",
+  ".local/share/flatpak",
+  ".local/share/atuin",
+  ".local/share/Trash",
+  "Documents",
+  "Downloads",
+  "Desktop",
+  "Pictures",
+  "Videos",
+  "Music",
+  "Movies",
+  "Public",
+]
+
+[[secret_patterns]]
+name = "github_token"
+regex = '''\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b'''
+
+[[secret_patterns]]
+name = "gitlab_token"
+regex = '''\bglpat-[A-Za-z0-9_-]{20,}\b'''
+
+[[secret_patterns]]
+name = "aws_access_key"
+regex = '''\b(?:AKIA|ASIA)[A-Z0-9]{16}\b'''
+
+[[secret_patterns]]
+name = "private_key"
+regex = '''-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----'''
+
+[[secret_patterns]]
+name = "jwt"
+regex = '''\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b'''
+
+[[secret_patterns]]
+name = "npm_token"
+regex = '''\bnpm_[A-Za-z0-9]{20,}\b'''
+
+[[secret_patterns]]
+name = "openai_or_anthropic_token"
+regex = '''\bsk-(?:ant-)?[A-Za-z0-9_-]{16,}\b'''
+
+[[secret_patterns]]
+name = "url_userinfo"
+regex = '''(?i)\b[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@'''
+
+[[secret_patterns]]
+name = "secret_assignment"
+regex = '''(?i)\b(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)\b\s*[:=]\s*[^\s,;]+'''
+
+[[secret_patterns]]
+name = "source_home_path"
+regex = '''(?<![A-Za-z0-9_])/(?:home|Users)/[^/\s"'']+'''
+
+[sensitive_keys]
+generic = [
+  "password",
+  "passwd",
+  "secret",
+  "token",
+  "access_token",
+  "refresh_token",
+  "api_key",
+  "apikey",
+  "client_secret",
+  "authorization",
+  "cookie",
+  "credential",
+  "private_key",
+]
+
+gitconfig = [
+  "user.name",
+  "user.email",
+  "user.signingkey",
+  "credential.helper",
+  "credential.username",
+  "credential.password",
+  "gpg.program",
+  "gpg.ssh.program",
+  "commit.gpgsign",
+]
+
+npmrc = [
+  "_auth",
+  "_authToken",
+  "_password",
+  "email",
+  "always-auth",
+  "username",
+  "password",
+  "token",
+]
+
+[sensitive_sections]
+gitconfig = ["user", "credential", "gpg"]
+
+[format_rules.gitconfig]
+allow_sections = ["alias", "init", "pull", "push", "core", "diff", "merge", "rebase", "delta"]
+deny_sections = ["user", "credential", "gpg"]
+allow_keys = [
+  "init.defaultbranch",
+  "pull.rebase",
+  "pull.ff",
+  "push.default",
+  "core.editor",
+  "core.autocrlf",
+  "core.pager",
+  "diff.colorui",
+  "merge.conflictstyle",
+]
+preserve_aliases = true
+preserve_url_sections = false
+
+[format_rules.npmrc]
+# Liste de clés neutres connue; la politique globale exclut le fichier brut
+# ~/.npmrc tant qu’un collecteur ne sait pas le lire sans exposer de secrets.
+allow_keys = [
+  "save-exact",
+  "strict-ssl",
+  "fund",
+  "audit",
+  "fetch-retries",
+  "fetch-timeout",
+  "engine-strict",
+]
+deny_keys = [
+  "_auth",
+  "_authToken",
+  "_password",
+  "email",
+  "always-auth",
+  "username",
+  "password",
+  "token",
+]
+allow_custom_registry = false
+
