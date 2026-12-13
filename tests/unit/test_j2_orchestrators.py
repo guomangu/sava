@@ -65,7 +65,7 @@ class OrchestratorCliTests(unittest.TestCase):
             self.assertEqual(blocked.returncode, 77)
             self.assertEqual(run.call_count, 1)
 
-    def test_runtime_runner_uses_neutral_sava_cwd_and_strips_sensitive_environment(self) -> None:
+    def test_runtime_runner_uses_deterministic_environment_and_strips_sensitive_values(self) -> None:
         sentinels = {
             "GITHUB_TOKEN": "sava-test-github-secret",
             "GH_TOKEN": "sava-test-gh-secret",
@@ -76,25 +76,60 @@ class OrchestratorCliTests(unittest.TestCase):
             "AWS_SECRET_ACCESS_KEY": "sava-test-aws-secret",
             "GIT_ASKPASS": "/private/fixture/git-askpass",
             "PIP_INDEX_URL": "https://fixture-user:fixture-password@example.invalid/simple",
+            "HTTPS_PROXY": "http://proxy-user:proxy-password@proxy.example.invalid:8080",
+            "PYTHONPATH": "/home/private-user/work/private-python",
+            "SAVA_PRIVATE_CONFIG": "/home/private-user/.config/secrets.ini",
         }
-        with tempfile.TemporaryDirectory() as temp_dir:
-            fixture_home = Path(temp_dir) / "target-home"
-            fixture_home.mkdir()
-            with patch.dict(os.environ, sentinels, clear=False), patch(
-                "scripts.lib.runtime.subprocess.run"
-            ) as run:
-                run.return_value = subprocess.CompletedProcess(["npm", "--version"], 0, "10.0.0", "")
-                runner = make_command_runner(home=fixture_home, no_sudo=True)
-                result = runner(["npm", "--version"])
+        safe_session = {
+            "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+            "XDG_RUNTIME_DIR": "/run/user/1000",
+            "DISPLAY": ":0",
+            "WAYLAND_DISPLAY": "wayland-0",
+        }
+        with patch.dict(
+            os.environ,
+            {**sentinels, **safe_session, "PATH": "/tmp/sava-fake-bin:/usr/bin:/tmp/sava-fake-bin:relative-bin"},
+            clear=False,
+        ), patch("scripts.lib.runtime.subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess(["npm", "--version"], 0, "10.0.0", "")
+            runner = make_command_runner(home="/tmp/sava-test-home", no_sudo=True)
+            first = runner(["npm", "--version"])
+            second = runner(["npm", "--version"])
 
-            self.assertEqual(result.returncode, 0)
-            child_kwargs = run.call_args.kwargs
-            child_environment = child_kwargs["env"]
-            self.assertEqual(Path(child_kwargs["cwd"]).resolve(), PROJECT_ROOT.resolve())
-            self.assertEqual(Path(child_environment["HOME"]).resolve(), fixture_home.resolve())
-            for name, value in sentinels.items():
-                self.assertNotIn(name, child_environment)
-                self.assertNotIn(value, child_environment.values())
+        self.assertEqual(first.returncode, 0)
+        self.assertEqual(second.returncode, 0)
+        self.assertEqual(run.call_count, 2)
+        first_child = run.call_args_list[0].kwargs
+        second_child = run.call_args_list[1].kwargs
+        child_environment = first_child["env"]
+        self.assertEqual(Path(first_child["cwd"]).resolve(), PROJECT_ROOT.resolve())
+        self.assertEqual(Path(second_child["cwd"]).resolve(), PROJECT_ROOT.resolve())
+        self.assertEqual(child_environment["HOME"], "/tmp/sava-test-home")
+        self.assertEqual(child_environment["PATH"], second_child["env"]["PATH"])
+        self.assertEqual(
+            child_environment["PATH"],
+            os.pathsep.join(
+                [
+                    "/tmp/sava-fake-bin",
+                    "/usr/bin",
+                    "/usr/local/sbin",
+                    "/usr/local/bin",
+                    "/usr/sbin",
+                    "/sbin",
+                    "/bin",
+                    "/tmp/sava-test-home/.local/bin",
+                    "/tmp/sava-test-home/.npm-global/bin",
+                    "/tmp/sava-test-home/.cargo/bin",
+                    "/tmp/sava-test-home/.bun/bin",
+                    "/tmp/sava-test-home/.deno/bin",
+                ]
+            ),
+        )
+        for name, value in sentinels.items():
+            self.assertNotIn(name, child_environment)
+            self.assertNotIn(value, child_environment.values())
+        for name, value in safe_session.items():
+            self.assertEqual(child_environment[name], value)
 
     def test_install_fails_closed_when_python_runtime_is_missing(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
