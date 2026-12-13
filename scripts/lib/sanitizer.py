@@ -62,7 +62,11 @@ _HOSTNAME_VALUE_RE = re.compile(
     r"^(?=.{1,253}$)" + _HOSTNAME_LABEL + r"(?:\." + _HOSTNAME_LABEL + r")*$"
 )
 _GNOME_EXTENSION_UUID_PATH_RE = re.compile(r"^\$\.modules\.gnome\.extensions\[\d+\]\.uuid$")
-_GNOME_EXTENSION_UUID_RE = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+$")
+# Keep this grammar aligned with scripts/modules/gnome.py::_UUID_RE. Importing
+# that module here would create a cycle because the GNOME module uses this file.
+_GNOME_EXTENSION_UUID_RE = re.compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,78}[A-Za-z0-9])?@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
+)
 _DROP = object()
 
 
@@ -362,12 +366,35 @@ def sanitize_value(
     format_hint: str | None = None,
     source_username: str | None = None,
     source_hostname: str | None = None,
+    _path: tuple[str | int, ...] = (),
 ) -> Any:
-    """Recursively sanitize JSON-compatible values and discard unsafe keys."""
+    """Recursively sanitize JSON-compatible values and discard unsafe keys.
+
+    ``_path`` is an internal structural context used by the manifest exporter;
+    callers that omit it retain the global email rejection behavior.
+    """
 
     source_username, source_hostname = _validated_identities(source_username, source_hostname)
     effective_rules = _rules_or_default(rules)
     if isinstance(value, str):
+        is_gnome_uuid = bool(
+            len(_path) == 5
+            and _path[:3] == ("modules", "gnome", "extensions")
+            and type(_path[3]) is int
+            and _path[3] >= 0
+            and _path[4] == "uuid"
+            and _GNOME_EXTENSION_UUID_RE.fullmatch(value)
+        )
+        if is_gnome_uuid:
+            # An identity token would change the extension ID or bind it to
+            # the source machine. Reject it without including either value.
+            if source_username is not None and _identity_pattern(source_username, "username").search(value):
+                raise SanitizationError("Identité source présente dans un UUID GNOME; assainissement annulé.")
+            if source_hostname is not None and _identity_pattern(source_hostname, "hostname").search(value):
+                raise SanitizationError("Identité source présente dans un UUID GNOME; assainissement annulé.")
+            # Keep the identifier byte-for-byte; the final manifest audit still
+            # checks secret patterns and machine-specific path patterns.
+            return value
         return sanitize_text(
             value,
             home=home,
@@ -408,12 +435,13 @@ def sanitize_value(
                 format_hint=dotfile_format if key == "content" else None,
                 source_username=source_username,
                 source_hostname=source_hostname,
+                _path=(*_path, key),
             )
         return sanitized
     if isinstance(value, list):
         return [
             cleaned
-            for item in value
+            for index, item in enumerate(value)
             if (cleaned := sanitize_value(
                 item,
                 home=home,
@@ -421,6 +449,7 @@ def sanitize_value(
                 rules=effective_rules,
                 source_username=source_username,
                 source_hostname=source_hostname,
+                _path=(*_path, index),
             )) is not _DROP
         ]
     if isinstance(value, tuple):
@@ -431,6 +460,7 @@ def sanitize_value(
             rules=effective_rules,
             source_username=source_username,
             source_hostname=source_hostname,
+            _path=_path,
         )
     if value is None or isinstance(value, (bool, int, float)):
         return value
