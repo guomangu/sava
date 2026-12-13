@@ -38,6 +38,14 @@ _SENSITIVE_JSON_KEY_RE = re.compile(
 )
 _MAX_OUTPUT_BYTES = 2 * 1024 * 1024
 _MAX_IDENTIFIERS = 10000
+_SKIP_REASONS = (
+    "content_audit",
+    "unreadable_or_oversized",
+    "symlink_or_nonfile",
+    "binary",
+    "denylisted",
+    "empty_after_policy",
+)
 
 
 def _settings(context: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -143,6 +151,25 @@ def _identities(context: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _skip_reason_counts(
+    skipped: Sequence[tuple[str, str]],
+    *,
+    json_value_rejected: int = 0,
+) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for _path, reason in skipped:
+        safe_reason = reason if reason in _SKIP_REASONS else "other_rejected"
+        counts[safe_reason] = counts.get(safe_reason, 0) + 1
+    if json_value_rejected:
+        counts["json_value_rejected"] = json_value_rejected
+    return counts
+
+
+def _skip_reason_summary(counts: Mapping[str, int]) -> str:
+    order = (*_SKIP_REASONS, "json_value_rejected", "other_rejected")
+    return ", ".join(f"{reason}={counts[reason]}" for reason in order if counts.get(reason, 0))
+
+
 def _sanitize_json_entries(
     entries: Sequence[Mapping[str, Any]],
     context: Mapping[str, Any],
@@ -237,6 +264,7 @@ def collect(context: Mapping[str, Any]) -> tuple[dict[str, Any], int, str]:
     settings_paths, invalid_config = _allowed_settings(context)
     partial = partial or invalid_config
     skipped: list[tuple[str, str]] = []
+    rejected_json = 0
     home = context.get("home")
     if isinstance(home, (str, os.PathLike)) and os.fspath(home) and settings_paths:
         try:
@@ -263,17 +291,23 @@ def collect(context: Mapping[str, Any]) -> tuple[dict[str, Any], int, str]:
     nonportable = sum(reason == "empty_after_policy" for _path, reason in skipped)
     rejected_settings = len(skipped) - nonportable
     partial = partial or bool(rejected_settings)
+    reason_counts = _skip_reason_counts(skipped, json_value_rejected=rejected_json)
+    reason_summary = _skip_reason_summary(reason_counts)
     if partial:
-        detail = (
-            f"{len(payload['extensions'])} CLI éditeur(s) et {len(payload['settings'])} réglage(s) texte traité(s); "
-            "certains réglages autorisés ont été omis par les contrôles de sécurité, sans journaliser leur contenu."
-        )
+        detail = f"{len(payload['extensions'])} CLI éditeur(s) et {len(payload['settings'])} réglage(s) texte traité(s); collecte partielle."
+        if reason_summary:
+            detail += f" Raisons: {reason_summary}. Contenus refusés non journalisés."
+        else:
+            detail += " Une étape n’a pas abouti; aucune sortie brute ou valeur n’est journalisée."
         return payload, 20, detail
     if not attempted and not payload["settings"] and not rejected_settings and not invalid_config:
-        return payload, 10, "Aucun éditeur compatible ni réglage autorisé disponible."
+        detail = "Aucun éditeur compatible ni réglage autorisé disponible."
+        if reason_summary:
+            detail += f" Omissions: {reason_summary}."
+        return payload, 10, detail
     detail = f"{len(payload['extensions'])} CLI éditeur(s) et {len(payload['settings'])} réglage(s) texte collecté(s)."
     if nonportable:
-        detail += f" {nonportable} fichier(s) sans réglage portable après normalisation omis."
+        detail += f" Omissions: {reason_summary}."
     return payload, 0, detail
 
 
