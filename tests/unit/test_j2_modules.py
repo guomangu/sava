@@ -775,15 +775,19 @@ class GnomeExtensionInstallerTests(unittest.TestCase):
 
         commands: list[list[str]] = []
         opener = Opener()
+        def command_runner(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            commands.append(list(argv))
+            return subprocess.CompletedProcess(argv, 1, "", "")
+
         code, _detail = gnome_ext_installer.install_extension(
             uuid,
             "50.6",
-            command_runner=lambda argv, **_kwargs: commands.append(list(argv)),
+            command_runner=command_runner,
             opener=opener,
         )
         self.assertEqual(code, 20)
         self.assertEqual(opener.calls, 1)
-        self.assertEqual(commands, [])
+        self.assertEqual(commands, [["gnome-extensions", "info", uuid]])
 
     def test_rejects_path_traversal_archive_without_installing(self) -> None:
         uuid = "sample-extension@example.invalid"
@@ -812,14 +816,18 @@ class GnomeExtensionInstallerTests(unittest.TestCase):
                 return Response(request.full_url, body)
 
         commands: list[list[str]] = []
+        def command_runner(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            commands.append(list(argv))
+            return subprocess.CompletedProcess(argv, 1, "", "")
+
         code, _detail = gnome_ext_installer.install_extension(
             uuid,
             "50.6",
-            command_runner=lambda argv, **_kwargs: commands.append(list(argv)),
+            command_runner=command_runner,
             opener=Opener(),
         )
         self.assertEqual(code, 20)
-        self.assertEqual(commands, [])
+        self.assertEqual(commands, [["gnome-extensions", "info", uuid]])
 
     def test_existing_extension_is_never_overwritten_or_downloaded(self) -> None:
         uuid = "sample-extension@example.invalid"
