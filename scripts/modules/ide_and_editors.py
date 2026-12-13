@@ -351,7 +351,7 @@ def apply(payload: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, 
             continue
         for identifier in missing:
             try:
-                result = _runner(context, [editor, "--install-extension", identifier, "--force"])
+                result = _runner(context, [editor, "--install-extension", identifier])
                 install_code = getattr(result, "returncode", 1)
             except (OSError, RuntimeError, subprocess.SubprocessError):
                 install_code = 1
