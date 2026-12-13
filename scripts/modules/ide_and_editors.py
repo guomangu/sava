@@ -257,19 +257,23 @@ def collect(context: Mapping[str, Any]) -> tuple[dict[str, Any], int, str]:
     elif settings_paths and home is None:
         partial = True
 
-    # Any explicitly allowlisted editor file omitted by the safety engine is a
-    # real partial collection, even when no editor CLI is installed. In this
-    # module an empty result can mean a machine-specific path was rejected.
-    partial = partial or bool(skipped)
+    # A successfully normalized file with no portable setting is an expected
+    # omission. Other skip reasons, including content_audit for an absolute
+    # path outside the source home, are genuine partial collection.
+    nonportable = sum(reason == "empty_after_policy" for _path, reason in skipped)
+    rejected_settings = len(skipped) - nonportable
+    partial = partial or bool(rejected_settings)
     if partial:
         detail = (
             f"{len(payload['extensions'])} CLI éditeur(s) et {len(payload['settings'])} réglage(s) texte traité(s); "
             "certains réglages autorisés ont été omis par les contrôles de sécurité, sans journaliser leur contenu."
         )
         return payload, 20, detail
-    if not attempted and not payload["settings"]:
+    if not attempted and not payload["settings"] and not rejected_settings and not invalid_config:
         return payload, 10, "Aucun éditeur compatible ni réglage autorisé disponible."
     detail = f"{len(payload['extensions'])} CLI éditeur(s) et {len(payload['settings'])} réglage(s) texte collecté(s)."
+    if nonportable:
+        detail += f" {nonportable} fichier(s) sans réglage portable après normalisation omis."
     return payload, 0, detail
 
 
