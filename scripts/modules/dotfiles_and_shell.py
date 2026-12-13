@@ -50,7 +50,13 @@ def _shell_name(context: Mapping[str, Any]) -> str | None:
     if not isinstance(raw, str) or not raw:
         return None
     name = Path(raw).name
-    return name if _SHELL_NAME_RE.fullmatch(name) else None
+    return _valid_shell_name(name)
+
+
+def _valid_shell_name(value: Any) -> str | None:
+    if not isinstance(value, str) or not _SHELL_NAME_RE.fullmatch(value):
+        return None
+    return value
 
 
 def collect(context: Mapping[str, Any]) -> tuple[dict[str, Any], int, str]:
@@ -90,7 +96,7 @@ def _identity(context: Mapping[str, Any], key: str) -> str | None:
 
 
 def apply(payload: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, str]:
-    """Safely restore allowlisted text files using the reversible engine."""
+    """Safely restore allowlisted text files without changing account shells."""
 
     home = _home(context)
     if home is None:
@@ -100,6 +106,18 @@ def apply(payload: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, 
     entries = payload.get("dotfiles", [])
     if not isinstance(entries, Sequence) or isinstance(entries, (str, bytes, bytearray)):
         return 1, "Liste de dotfiles invalide."
+
+    shell_note: str | None = None
+    source_shell = payload.get("shell")
+    target_shell = _valid_shell_name(context.get("shell"))
+    if source_shell is not None:
+        valid_source_shell = _valid_shell_name(source_shell)
+        if valid_source_shell is None:
+            shell_note = "Le shell déclaré est invalide; aucun changement de compte n’a été effectué."
+        elif target_shell is None:
+            shell_note = "Le shell cible est indisponible; aucun changement de compte n’a été effectué."
+        elif valid_source_shell.casefold() != target_shell.casefold():
+            shell_note = "Le shell déclaré diffère de la cible; aucun changement de compte n’a été effectué."
 
     settings = _module_settings(context)
     kwargs: dict[str, Any] = {
@@ -124,10 +142,19 @@ def apply(payload: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, 
     failed = counts.get("FAILED", 0)
     if failed:
         summary = f"{failed} fichier(s) non appliqué(s); {counts.get('APPLIED', 0)} appliqué(s)."
+        if shell_note:
+            summary += f" {shell_note}"
         return 20, summary
     if bool(context.get("dry_run", False)):
-        return 0, f"Simulation : {len(results)} fichier(s) planifié(s), aucune écriture effectuée."
-    return 0, (
+        summary = f"Simulation : {len(results)} fichier(s) planifié(s), aucune écriture effectuée."
+        if shell_note:
+            summary += f" {shell_note}"
+            return 20, summary
+        return 0, summary
+    summary = (
         f"{counts.get('APPLIED', 0)} appliqué(s), "
         f"{counts.get('UNCHANGED', 0)} déjà conforme(s)."
     )
+    if shell_note:
+        return 20, f"{summary} {shell_note}"
+    return 0, summary
