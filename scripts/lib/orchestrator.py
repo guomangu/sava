@@ -635,6 +635,7 @@ def _sanitize_export_manifest(
             rules=rules,
             source_username=source_username,
             source_hostname=source_hostname,
+            _path=("modules",),
         )
         sanitized_dotfiles = sanitize_value(
             manifest.get("dotfiles", []),
