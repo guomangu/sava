@@ -1,0 +1,236 @@
+# Politique Sava : conserver l’état portable utile, sans copier de données.
+
+[project]
+name = "sava"
+manifest_file = "sava-manifest.json"
+schema_version = 1
+
+[runtime]
+minimum_bash = "5.0"
+minimum_python = [3, 11]
+python_dependencies = []
+non_interactive = true
+stdin_closed_for_commands = true
+sudo_non_interactive = true
+continue_after_module_failure = true
+max_command_seconds = 60
+max_config_file_bytes = 1048576
+
+[modules]
+order = [
+  "dnf",
+  "flatpak",
+  "gnome",
+  "dotfiles_and_shell",
+  "node",
+  "python",
+  "rust",
+  "go_and_langs",
+  "ide_and_editors",
+  "containers",
+  "ai_and_cli",
+  "extra_pkg_managers",
+  "git_repos",
+  "system_extras",
+]
+
+[modules.dnf]
+enabled = true
+collect_user_installed = true
+save_versions = false
+save_machine_specific_packages = false
+discover_repositories_with_dnf5 = true
+save_os_repositories = false
+save_third_party_repository_ids = true
+auto_enable_third_party_repositories = false
+require_package_signature_verification = true
+
+[modules.flatpak]
+enabled = true
+collect_user_and_system_scopes = true
+collect_remotes = true
+collect_app_ids = true
+collect_permission_overrides = true
+exclude_application_data = true
+
+[modules.gnome]
+enabled = true
+collect_dconf = true
+collect_extensions = true
+collect_mime_associations = true
+dconf_allow_prefixes = [
+  "/org/gnome/desktop/interface/",
+  "/org/gnome/desktop/wm/preferences/",
+  "/org/gnome/desktop/peripherals/",
+  "/org/gnome/shell/keybindings/",
+  "/org/gnome/shell/extensions/",
+]
+collect_private_extension_sources = false
+
+[modules.dotfiles_and_shell]
+enabled = true
+collect_shell_framework_plugin_lists = true
+collect_shell_startup_scripts = false
+collect_atuin_config_only = true
+collect_git_neutral_preferences = true
+
+[modules.node]
+enabled = true
+collect_global_package_names = true
+collect_npm_safe_preferences = false
+never_read_raw_npmrc = true
+
+[modules.python]
+enabled = true
+collect_uv_tools = true
+collect_pipx_tools = true
+collect_poetry_plugins = true
+
+[modules.rust]
+enabled = true
+collect_rustup_toolchains = true
+collect_targets_and_components = true
+collect_cargo_crate_names = true
+
+[modules.go_and_langs]
+enabled = true
+collect_go_module_names = true
+collect_mise = true
+collect_asdf = true
+collect_sdkman_candidates = true
+collect_user_gems = true
+collect_composer_global_packages = true
+exclude_composer_auth = true
+
+[modules.ide_and_editors]
+enabled = true
+collect_editor_extension_ids = true
+collect_allowlisted_text_settings = true
+collect_neovim_configuration = true
+exclude_editor_account_storage = true
+exclude_downloaded_editor_plugins = true
+
+[modules.containers]
+enabled = true
+collect_distrobox_declarations = true
+collect_toolbox_declarations = true
+collect_quadlet_text_config = true
+exclude_container_images = true
+exclude_container_volumes = true
+exclude_environment_secrets = true
+
+[modules.ai_and_cli]
+enabled = true
+collect_gh_extension_ids = true
+collect_ollama_model_names = true
+pull_ollama_models = false
+collect_krew_plugins = true
+collect_helm_plugins = true
+exclude_cloud_credentials = true
+
+[modules.extra_pkg_managers]
+enabled = true
+collect_homebrew_bundle = true
+collect_snap_package_names = true
+collect_appman_names = true
+
+[modules.git_repos]
+enabled = true
+collect_topgrade_repository_declarations = true
+collect_repository_contents = false
+collect_private_repository_origins = false
+
+[modules.system_extras]
+enabled = true
+collect_user_service_names = true
+collect_allowlisted_user_service_files = true
+collect_font_names = true
+copy_font_files = false
+collect_firmware = false
+
+[policy]
+no_secrets_in_manifest = true
+no_source_username_or_hostname = true
+audit_complete_manifest_before_publish = true
+fail_export_when_audit_fails = true
+atomic_manifest_write = true
+backup_before_import_replace = true
+require_backup_before_writing = true
+no_binary_payloads = true
+no_data_directory_walk = true
+no_user_confirmation_prompts = true
+continue_independent_modules = true
+allow_unverified_repositories = false
+auto_accept_new_signing_keys = false
+download_large_models_by_default = false
+
+[paths]
+home_token = "{{HOME}}"
+fedora_version_token = "{{FEDORA_VERSION}}"
+manifest = "sava-manifest.json"
+backup_root = "{{HOME}}/.local/state/sava/backups"
+restore_report = "RESTORE_REPORT.md"
+dnf_repository_discovery = "dnf5-command"
+
+[dotfiles]
+# Chemins exacts relatifs au HOME; aucun parcours récursif n’est autorisé.
+allow = [
+  ".gitconfig",
+  ".config/topgrade.toml",
+  ".config/starship.toml",
+  ".config/atuin/config.toml",
+  ".config/ghostty/config",
+  ".config/kitty/kitty.conf",
+  ".config/alacritty/alacritty.toml",
+  ".config/wezterm/wezterm.lua",
+  ".tmux.conf",
+  ".config/tmux/tmux.conf",
+  ".config/sheldon/plugins.toml",
+  ".config/fish/fish_plugins",
+  ".tool-versions",
+  ".config/mise/config.toml",
+  ".config/zed/settings.json",
+  ".config/zed/keymap.json",
+  ".config/nvim/init.lua",
+  ".config/nvim/lazy-lock.json",
+  ".vimrc",
+  ".config/mimeapps.list",
+]
+
+# Valeurs additionnelles à exclure avant toute lecture, même si elles
+# correspondent à un chemin d’autorisation ou apparaissent dans une extension.
+deny = [
+  ".ssh",
+  ".gnupg",
+  ".pki",
+  ".password-store",
+  ".local/share/keyrings",
+  ".local/share/kwalletd",
+  ".local/share/flatpak",
+  ".local/share/atuin",
+  ".var/app",
+  ".aws",
+  ".kube",
+  ".docker/config.json",
+  ".config/gh/hosts.yml",
+  ".netrc",
+  ".pypirc",
+  ".cargo/credentials",
+  ".config/composer/auth.json",
+  ".npmrc",
+  ".bash_history",
+  ".zsh_history",
+  ".local/share/Trash",
+  ".cache",
+  "Documents",
+  "Downloads",
+  "Desktop",
+  "Pictures",
+  "Videos",
+  "Music",
+  "Movies",
+  "Public",
+]
+
+max_file_bytes = 1048576
+
