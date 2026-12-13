@@ -82,3 +82,25 @@ python3 -m unittest discover -s tests/unit -v
 
 Ils utilisent des fichiers temporaires et faux runners; ils ne lancent pas
 d’export ou d’import sur les configurations personnelles de la machine.
+
+Le parcours de bout en bout se lance depuis la racine du dépôt avec :
+
+```bash
+tests/e2e/run_e2e.sh
+```
+
+Il nécessite Podman en mode rootless et utilise des images Fedora versionnées
+pour le scénario Fedora 44 vers Fedora 45 (`fedora:44` puis `fedora:45`). Le
+runner prépare une copie du projet à partir d’une archive Git, et non du
+manifeste local ignoré. Il exécute Sava avec un HOME de fixture dans des
+répertoires temporaires; il ne lit donc pas le HOME réel de la personne ni son
+manifeste. Le runner ne demande pas d’intervention après son lancement et
+nettoie les conteneurs et fichiers temporaires, y compris lorsqu’une étape
+échoue.
+
+Le parcours vérifie l’exécution dans ces conteneurs, pas la disponibilité de
+tous les outils facultatifs sur un poste. Un outil absent peut être `SKIPPED`;
+les opérations DNF ou système peuvent être `PARTIAL` ou ignorées si DNF, les
+dépôts vérifiés ou les privilèges requis ne sont pas disponibles. Sava ne
+demande jamais de mot de passe ni d’élévation interactive; les opérations
+privilégiées restent limitées à `sudo -n`.
