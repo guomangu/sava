@@ -271,6 +271,7 @@ def collect_allowed_files(
     home: str | os.PathLike[str],
     allowlist: Sequence[str] | None = None,
     *,
+    defer_json_audit: Sequence[str] = (),
     rules_path: str | os.PathLike[str] | None = None,
     sync_path: str | os.PathLike[str] | None = None,
     on_skip: Callable[[str, str], None] | None = None,
@@ -283,13 +284,36 @@ def collect_allowed_files(
     symlinked, or unsafe-content files are skipped independently. `on_skip`
     receives only a HOME-relative path and a non-sensitive reason code. Source
     identity arguments are transient inputs to sanitation/audit and are never
-    included in returned entries or skip messages.
+    included in returned entries or skip messages. The private
+    ``defer_json_audit`` capability is limited to explicit, selected ``.json``
+    paths; it still applies no-follow, size, binary, and UTF-8 checks, then
+    returns raw text in memory so the IDE module can parse and sanitize values
+    before adding any entry to its payload.
     """
 
     root = _home_root(home)
     sync = _sync_configuration(sync_path)
     rules = _rules_configuration(rules_path)
     paths = _resolve_allowlist(sync, allowlist)
+    if isinstance(defer_json_audit, (str, bytes, bytearray)) or not isinstance(defer_json_audit, Sequence):
+        raise DotfileEngineError("deferred JSON paths must be an exact sequence")
+    modules = sync.get("modules", {})
+    ide = modules.get("ide_and_editors", {}) if isinstance(modules, Mapping) else {}
+    ide_settings = ide.get("editor_settings_allow", []) if isinstance(ide, Mapping) else []
+    if not isinstance(ide_settings, list):
+        ide_settings = []
+    deferred_json_paths: set[str] = set()
+    for candidate in defer_json_audit:
+        relative = _relative_path(candidate)
+        if (
+            relative not in paths
+            or relative not in ide_settings
+            or PurePosixPath(relative).suffix.casefold() != ".json"
+        ):
+            raise DotfileEngineError("deferred audit is limited to selected JSON paths")
+        deferred_json_paths.add(relative)
+    if deferred_json_paths and allowlist is None:
+        raise DotfileEngineError("deferred JSON audit requires an explicit allowlist")
     section = sync.get("dotfiles", {})
     max_bytes = section.get("max_file_bytes", 1_048_576) if isinstance(section, Mapping) else 1_048_576
     if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or max_bytes < 1:
@@ -312,6 +336,17 @@ def collect_allowed_files(
             continue
         try:
             raw_text = data.decode("utf-8", errors="strict")
+            if relative in deferred_json_paths:
+                # This raw value remains in-memory and is consumed only by the
+                # IDE JSON parser; no log or manifest receives it directly.
+                entries.append(
+                    {
+                        "path": relative,
+                        "content": raw_text,
+                        "mode": _safe_mode(metadata.st_mode),
+                    }
+                )
+                continue
             clean_text = sanitize_text(
                 raw_text,
                 home=root,
