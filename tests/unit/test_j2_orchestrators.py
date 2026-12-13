@@ -268,7 +268,10 @@ class OrchestratorCliTests(unittest.TestCase):
         self.assertEqual(dnf_calls, ["--repo=fedora,updates install -y --setopt=gpgcheck=True git"])
         self.assertEqual(
             sudo_calls,
-            ["-n -- dnf5 --repo=fedora,updates install -y --setopt=gpgcheck=True git"],
+            [
+                "-n -- true",
+                "-n -- dnf5 --repo=fedora,updates install -y --setopt=gpgcheck=True git",
+            ],
         )
         self.assertNotIn("rpmfusion", " ".join(dnf_calls + sudo_calls))
         self.assertFalse(any("--import" in call.split() for call in rpm_calls))
