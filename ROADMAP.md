@@ -1,9 +1,9 @@
 # Roadmap Autonome — sava
 
-_Dernière mise à jour : 2026-12-13T20:33:40+01:00_
+_Dernière mise à jour : 2026-12-13T21:13:05+01:00_
 
-- [ ] **Jalon 1 — Socle, configuration et sécurité** (`IN_PROGRESS` — 2026-12-13T20:33:40+01:00)
-  - Source of truth : CAHIER_DES_CHARGES.md. Artefact portable unique sava-manifest.json; export.sh et import.sh appellent install.sh avant leur opération. Exécution sans invite après lancement, privilèges tentés sans saisie et écarts consignés. Adapter Fedora 44/45 au poste Ultramarine 44/GNOME/x86_64; collecter largement via allowlists, exclure secrets, comptes, données personnelles et médias, prouver audit, déterminisme et réversibilité. Pratiques recherchées consignées dans docs/BONNES_PRATIQUES.md.
+- [x] **Jalon 1 — Socle, configuration et sécurité** (`DONE` — 2026-12-13T21:13:05+01:00)
+  - Socle intégré : configuration des 14 modules, règles fail-closed, assainisseur de manifestes et moteur de dotfiles avec allowlist, no-follow, backup privé et écriture atomique. Identités source traitées en mémoire vers des jetons, findings expurgés. Validation : 25/25 tests unitaires, bash -n et git diff --check passés; main et 4 worktrees propres. Aucun HOME privé lu ni export réel lancé. ShellCheck absent; élévation sudo indisponible dans cet environnement.
 - [ ] **Jalon 2 — Orchestrateurs et modules cœur Fedora** (`PENDING` — 2026-12-13T20:27:58+01:00)
   - À traiter après intégration du jalon précédent.
 - [ ] **Jalon 3 — Couverture complète Topgrade** (`PENDING` — 2026-12-13T20:27:59+01:00)
