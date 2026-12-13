@@ -102,8 +102,8 @@ class OrchestratorCliTests(unittest.TestCase):
         first_child = run.call_args_list[0].kwargs
         second_child = run.call_args_list[1].kwargs
         child_environment = first_child["env"]
-        self.assertEqual(Path(first_child["cwd"]).resolve(), PROJECT_ROOT.resolve())
-        self.assertEqual(Path(second_child["cwd"]).resolve(), PROJECT_ROOT.resolve())
+        self.assertEqual(Path(first_child["cwd"]).resolve(), Path("/"))
+        self.assertEqual(Path(second_child["cwd"]).resolve(), Path("/"))
         self.assertEqual(child_environment["HOME"], "/tmp/sava-test-home")
         self.assertEqual(child_environment["PATH"], second_child["env"]["PATH"])
         self.assertEqual(
