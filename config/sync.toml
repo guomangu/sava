@@ -133,6 +133,8 @@ enabled = true
 collect_distrobox_declarations = true
 collect_toolbox_declarations = true
 collect_quadlet_text_config = true
+# Les Quadlets ne sont pas découverts automatiquement; seuls des chemins exacts
+# ajoutés ici et dans dotfiles.allow sont lus. Liste vide par défaut.
 quadlet_file_allow = [] # Chemins HOME relatifs exacts; ajouter aussi à dotfiles.allow.
 exclude_container_images = true
 exclude_container_volumes = true
@@ -141,7 +143,7 @@ exclude_environment_secrets = true
 [modules.ai_and_cli]
 enabled = true
 collect_gh_extension_ids = true
-collect_ollama_model_names = true
+collect_ollama_model_names = false
 pull_ollama_models = false
 collect_krew_plugins = true
 collect_helm_plugins = true
@@ -164,6 +166,8 @@ collect_private_repository_origins = false
 enabled = true
 collect_user_service_names = true
 collect_allowlisted_user_service_files = true
+# Les unités user ne sont pas découvertes automatiquement; seuls les chemins
+# exacts ajoutés ici et dans dotfiles.allow sont lus. Liste vide par défaut.
 user_unit_file_allow = [] # Chemins HOME relatifs exacts; ajouter aussi à dotfiles.allow.
 collect_font_names = true
 copy_font_files = false
