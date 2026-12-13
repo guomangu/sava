@@ -8,7 +8,8 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Mapping
+import tempfile
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -67,19 +68,64 @@ def _parse_list(stdout: str) -> list[str]:
     return sorted(packages, key=str.casefold)
 
 
-def _list_command(prefix: Path | None = None) -> list[str]:
+def _list_command(
+    user_config: Path,
+    global_config: Path,
+    prefix: Path | None = None,
+) -> list[str]:
     command = [
         "npm",
         "list",
         "--global",
         "--depth=0",
         "--json",
-        "--userconfig=/dev/null",
-        "--globalconfig=/dev/null",
+        f"--userconfig={user_config}",
+        f"--globalconfig={global_config}",
     ]
     if prefix is not None:
         command.append(f"--prefix={prefix}")
     return command
+
+
+def _install_command(
+    user_config: Path,
+    global_config: Path,
+    prefix: Path,
+    packages: list[str],
+) -> list[str]:
+    return [
+        "npm",
+        "install",
+        "--global",
+        f"--prefix={prefix}",
+        f"--userconfig={user_config}",
+        f"--globalconfig={global_config}",
+        *packages,
+    ]
+
+
+def _run_npm(
+    context: Mapping[str, Any],
+    build_command: Callable[[Path, Path], list[str]],
+) -> Any:
+    """Run npm with two distinct, empty, private configs that are always removed.
+
+    npm treats a single path used for both user and global configuration
+    inconsistently across versions. A private temporary directory also keeps
+    these files separate from the user's configuration; the injected runner
+    supplies the neutral cwd and sanitized environment.
+    """
+
+    with tempfile.TemporaryDirectory(prefix="sava-npm-", dir="/tmp") as directory:
+        config_root = Path(directory)
+        user_config = config_root / "user.npmrc"
+        global_config = config_root / "global.npmrc"
+        for path in (user_config, global_config):
+            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            os.close(descriptor)
+        if user_config == global_config:
+            raise RuntimeError("npm config files must be distinct")
+        return _run_command(context, build_command(user_config, global_config))
 
 
 def collect(context: Mapping[str, Any]) -> tuple[dict[str, Any], int, str]:
@@ -88,7 +134,10 @@ def collect(context: Mapping[str, Any]) -> tuple[dict[str, Any], int, str]:
     if not shutil.which("npm"):
         return {"npm": []}, 10, "npm absent; collecte ignorée."
     try:
-        result = _run_command(context, _list_command())
+        result = _run_npm(
+            context,
+            lambda user, global_: _list_command(user, global_),
+        )
         code, stdout = _result_parts(result)
         packages = _parse_list(stdout)
     except (OSError, RuntimeError, subprocess.SubprocessError, ValueError):
@@ -123,7 +172,10 @@ def apply(payload: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, 
 
     prefix = home / ".npm-global"
     try:
-        result = _run_command(context, _list_command(prefix))
+        result = _run_npm(
+            context,
+            lambda user, global_: _list_command(user, global_, prefix),
+        )
         code, stdout = _result_parts(result)
         if code not in {0, 1}:
             return 20, "État npm cible indisponible; restauration ignorée."
@@ -140,17 +192,11 @@ def apply(payload: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, 
             + _PATH_NOTE
         )
 
-    argv = [
-        "npm",
-        "install",
-        "--global",
-        f"--prefix={prefix}",
-        "--userconfig=/dev/null",
-        "--globalconfig=/dev/null",
-        *missing,
-    ]
     try:
-        install_result = _run_command(context, argv)
+        install_result = _run_npm(
+            context,
+            lambda user, global_: _install_command(user, global_, prefix, missing),
+        )
         install_code = getattr(install_result, "returncode", 1)
     except (OSError, RuntimeError, subprocess.SubprocessError):
         return 20, "Échec d’installation de paquets npm; les modules suivants peuvent continuer."
