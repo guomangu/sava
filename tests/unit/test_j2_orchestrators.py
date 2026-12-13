@@ -104,6 +104,12 @@ class OrchestratorCliTests(unittest.TestCase):
             trace = root / "sudo-args"
             dnf_trace = root / "dnf-called"
             (fake_bin / "id").write_text("#!/bin/sh\nprintf '1000\\n'\n", encoding="utf-8")
+            (fake_bin / "dirname").write_text(
+                "#!/bin/sh\n"
+                "[ \"$1\" = '--' ] && shift\n"
+                "case \"$1\" in */*) printf '%s\\n' \"${1%/*}\" ;; *) printf '.\\n' ;; esac\n",
+                encoding="utf-8",
+            )
             (fake_bin / "sudo").write_text(
                 "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SAVA_SUDO_TRACE\"\nexit 1\n",
                 encoding="utf-8",
@@ -146,6 +152,12 @@ class OrchestratorCliTests(unittest.TestCase):
             rpm_trace = root / "rpm-calls.log"
 
             (fake_bin / "id").write_text("#!/bin/sh\nprintf '1000\\n'\n", encoding="utf-8")
+            (fake_bin / "dirname").write_text(
+                "#!/bin/sh\n"
+                "[ \"$1\" = '--' ] && shift\n"
+                "case \"$1\" in */*) printf '%s\\n' \"${1%/*}\" ;; *) printf '.\\n' ;; esac\n",
+                encoding="utf-8",
+            )
             (fake_bin / "sudo").write_text(
                 "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SAVA_SUDO_TRACE\"\n"
                 "[ \"$1\" = '-n' ] || exit 3\nshift\n"

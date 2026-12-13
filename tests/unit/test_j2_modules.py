@@ -387,6 +387,14 @@ class DnfModuleTests(unittest.TestCase):
             install = next(call for call, _kwargs in runner.calls if "install" in call)
             self.assertEqual(availability[1], repo_option)
             self.assertEqual(install[1], repo_option)
+            scoped_options = [
+                argv[index]
+                for argv, _kwargs in runner.calls
+                for index, argument in enumerate(argv)
+                if argument.startswith("--repo=")
+            ]
+            self.assertEqual(scoped_options, [repo_option, repo_option])
+            self.assertNotIn("--repo=rpmfusion-free", scoped_options)
             self.assertIn("--setopt=gpgcheck=True", install)
             self.assertIn("--setopt=auto_import_local_keys=True", install)
             self.assertTrue(next(kwargs["privileged"] for call, kwargs in runner.calls if "install" in call))
