@@ -324,7 +324,11 @@ def collect_allowed_files(
             _warn_skip(on_skip, relative, "content_audit")
             continue
         if raw_text.strip() and not clean_text.strip():
-            _warn_skip(on_skip, relative, "content_audit")
+            # Sanitization succeeded but found no portable setting to retain
+            # (for example, a Git config containing only identity fields).
+            # Keep the omission explicit without conflating it with a failed
+            # content audit.
+            _warn_skip(on_skip, relative, "empty_after_policy")
             continue
         if audit_value(
             clean_text,

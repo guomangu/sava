@@ -22,7 +22,8 @@ except ImportError:  # Running the module file directly.
     from scripts.lib.sanitizer import audit_value, sanitize_value  # type: ignore[no-redef]
 
 
-_UNIT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@:-]{0,255}\.(?:service|timer)$")
+_UNIT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@:-]{0,255}\.(?:service|socket|timer)$")
+_UNIT_LIST_SUMMARY_RE = re.compile(r"^(?P<count>[0-9]+) unit files? listed\.?$")
 _FONT_NAME_RE = re.compile(r"^[^\x00-\x1f\x7f]{1,128}$")
 _MAX_OUTPUT_BYTES = 2 * 1024 * 1024
 _MAX_ITEMS = 10000
@@ -99,15 +100,21 @@ def _allowed_paths(context: Mapping[str, Any], key: str, suffixes: set[str]) -> 
 
 
 def _unit_names(output: str, context: Mapping[str, Any]) -> tuple[list[str], bool]:
-    nonempty_lines = [line.strip() for line in output.splitlines() if line.strip()]
-    if nonempty_lines == ["0 unit files listed."]:
-        return [], False
     names: set[str] = set()
     malformed = False
+    summary_count: int | None = None
     for line in output.splitlines():
-        fields = line.split()
-        if not fields:
+        line = line.strip()
+        if not line:
             continue
+        summary = _UNIT_LIST_SUMMARY_RE.fullmatch(line)
+        if summary:
+            count = int(summary.group("count"))
+            if summary_count is not None and summary_count != count:
+                malformed = True
+            summary_count = count
+            continue
+        fields = line.split()
         if len(fields) < 2 or fields[1].casefold() != "enabled":
             malformed = True
             continue
@@ -133,6 +140,8 @@ def _unit_names(output: str, context: Mapping[str, Any]) -> tuple[list[str], boo
         names.add(cleaned)
         if len(names) > _MAX_ITEMS:
             return [], True
+    if summary_count is not None and summary_count != len(names):
+        malformed = True
     return sorted(names, key=str.casefold), malformed
 
 
@@ -200,7 +209,7 @@ def collect(context: Mapping[str, Any]) -> tuple[dict[str, Any], int, str]:
         except (OSError, RuntimeError, subprocess.SubprocessError, TypeError, ValueError):
             partial = True
 
-    paths, invalid_config = _allowed_paths(context, "user_unit_file_allow", {".service", ".timer"})
+    paths, invalid_config = _allowed_paths(context, "user_unit_file_allow", {".service", ".socket", ".timer"})
     partial = partial or invalid_config
     home = context.get("home")
     if paths and isinstance(home, (str, os.PathLike)) and os.fspath(home):
@@ -254,7 +263,7 @@ def apply(payload: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, 
     files = payload.get("user_unit_files", [])
     if not isinstance(files, list):
         return 1, "Liste d’unités user invalide."
-    paths, invalid_paths = _allowed_paths(context, "user_unit_file_allow", {".service", ".timer"})
+    paths, invalid_paths = _allowed_paths(context, "user_unit_file_allow", {".service", ".socket", ".timer"})
     if invalid or invalid_paths:
         return 1, "Le manifeste système contient une valeur hors politique."
 

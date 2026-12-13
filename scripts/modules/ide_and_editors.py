@@ -236,9 +236,9 @@ def collect(context: Mapping[str, Any]) -> tuple[dict[str, Any], int, str]:
 
     settings_paths, invalid_config = _allowed_settings(context)
     partial = partial or invalid_config
+    skipped: list[tuple[str, str]] = []
     home = context.get("home")
     if isinstance(home, (str, os.PathLike)) and os.fspath(home) and settings_paths:
-        skipped: list[tuple[str, str]] = []
         try:
             payload["settings"] = collect_allowed_files(
                 home,
@@ -252,17 +252,27 @@ def collect(context: Mapping[str, Any]) -> tuple[dict[str, Any], int, str]:
                 payload["settings"], context, collecting=True
             )
             partial = partial or bool(rejected_json)
-            partial = partial or bool(skipped)
         except (DotfileEngineError, OSError, TypeError, ValueError):
             partial = True
     elif settings_paths and home is None:
         partial = True
 
-    if not attempted and not payload["settings"]:
+    nonportable = sum(reason == "empty_after_policy" for _path, reason in skipped)
+    rejected_settings = len(skipped) - nonportable
+    partial = partial or bool(rejected_settings)
+
+    if not attempted and not payload["settings"] and not rejected_settings and not invalid_config:
         return payload, 10, "Aucun éditeur compatible ni réglage autorisé disponible."
     if partial:
-        return payload, 20, f"{len(payload['extensions'])} CLI éditeur(s) et {len(payload['settings'])} réglage(s) texte traité(s); collecte partielle."
-    return payload, 0, f"{len(payload['extensions'])} CLI éditeur(s) et {len(payload['settings'])} réglage(s) texte collecté(s)."
+        detail = (
+            f"{len(payload['extensions'])} CLI éditeur(s) et {len(payload['settings'])} réglage(s) texte traité(s); "
+            "certains réglages autorisés ont été omis par les contrôles de sécurité, sans journaliser leur contenu."
+        )
+        return payload, 20, detail
+    detail = f"{len(payload['extensions'])} CLI éditeur(s) et {len(payload['settings'])} réglage(s) texte collecté(s)."
+    if nonportable:
+        detail += f" {nonportable} fichier(s) sans réglage portable après normalisation omis."
+    return payload, 0, detail
 
 
 def _validate_extensions(value: Any) -> tuple[dict[str, list[str]], bool]:
