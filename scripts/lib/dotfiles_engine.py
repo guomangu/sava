@@ -315,7 +315,7 @@ def collect_allowed_files(
         if raw_text.strip() and not clean_text.strip():
             _warn_skip(on_skip, relative, "content_audit")
             continue
-        if audit_value(clean_text, rules=rules, home=root):
+        if audit_value(clean_text, rules=rules):
             _warn_skip(on_skip, relative, "content_audit")
             continue
         entries.append(
