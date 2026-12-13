@@ -35,6 +35,34 @@ class FakeRunner:
         return subprocess.CompletedProcess(argv, 0, stdout=self.npm_output, stderr="")
 
 
+class IsolatedNpmRunner(FakeRunner):
+    def __init__(self, *, npm_output: str | None = None) -> None:
+        super().__init__(npm_output=npm_output)
+        self.config_pairs: list[tuple[Path, Path]] = []
+
+    def __call__(self, argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if argv and argv[0] == "npm":
+            user_option = next((arg for arg in argv if arg.startswith("--userconfig=")), None)
+            global_option = next((arg for arg in argv if arg.startswith("--globalconfig=")), None)
+            if user_option is None or global_option is None or "/dev/null" in argv:
+                raise AssertionError("npm must receive two distinct temporary config files")
+            user_config = Path(user_option.split("=", 1)[1])
+            global_config = Path(global_option.split("=", 1)[1])
+            if user_config == global_config or user_config.parent != global_config.parent:
+                raise AssertionError("npm config files must be distinct and share a private directory")
+            if not str(user_config.parent).startswith("/tmp/sava-npm-"):
+                raise AssertionError("npm config directory must be private and temporary")
+            if user_config.name != "user.npmrc" or global_config.name != "global.npmrc":
+                raise AssertionError("unexpected npm config file names")
+            for path in (user_config, global_config):
+                if not path.is_file() or path.read_bytes() != b"":
+                    raise AssertionError("npm config must exist and be empty during the command")
+                if path.stat().st_mode & 0o777 != 0o600:
+                    raise AssertionError("npm config must have private permissions")
+            self.config_pairs.append((user_config, global_config))
+        return super().__call__(argv, **kwargs)
+
+
 class NodeModuleTests(unittest.TestCase):
     def test_collection_keeps_only_valid_global_package_names(self) -> None:
         output = json.dumps(
@@ -48,7 +76,7 @@ class NodeModuleTests(unittest.TestCase):
                 }
             }
         )
-        runner = FakeRunner(npm_output=output)
+        runner = IsolatedNpmRunner(npm_output=output)
         with patch.object(node.shutil, "which", return_value="/fake/npm"):
             payload, code, detail = node.collect({"run_command": runner})
 
@@ -57,13 +85,13 @@ class NodeModuleTests(unittest.TestCase):
         self.assertNotIn("bad;touch", detail)
         argv, kwargs = runner.calls[0]
         self.assertEqual(argv[0:4], ["npm", "list", "--global", "--depth=0"])
-        self.assertIn("--userconfig=/dev/null", argv)
-        self.assertIn("--globalconfig=/dev/null", argv)
+        self.assertEqual(len(runner.config_pairs), 1)
+        self.assertFalse(any(path.exists() for path in runner.config_pairs[0]))
         self.assertFalse(kwargs["privileged"])
         self.assertNotIn("shell", kwargs)
 
     def test_collection_skips_when_npm_is_missing_without_calling_runner(self) -> None:
-        runner = FakeRunner()
+        runner = IsolatedNpmRunner()
         with patch.object(node.shutil, "which", return_value=None):
             payload, code, _detail = node.collect({"run_command": runner})
         self.assertEqual(code, 10)
@@ -71,7 +99,7 @@ class NodeModuleTests(unittest.TestCase):
         self.assertEqual(runner.calls, [])
 
     def test_apply_dry_run_does_not_install_or_write_to_fixture_home(self) -> None:
-        runner = FakeRunner()
+        runner = IsolatedNpmRunner()
         with tempfile.TemporaryDirectory() as temp_dir:
             home = Path(temp_dir) / "target-home"
             home.mkdir()
@@ -87,9 +115,11 @@ class NodeModuleTests(unittest.TestCase):
             self.assertEqual(len(runner.calls), 1)
             self.assertEqual(runner.calls[0][0][1], "list")
             self.assertEqual(list(home.iterdir()), [])
+        self.assertEqual(len(runner.config_pairs), 1)
+        self.assertFalse(any(path.exists() for path in runner.config_pairs[0]))
 
     def test_apply_uses_user_prefix_and_rejects_unsafe_names(self) -> None:
-        runner = FakeRunner()
+        runner = IsolatedNpmRunner()
         with tempfile.TemporaryDirectory() as temp_dir:
             home = Path(temp_dir) / "target-home"
             home.mkdir()
@@ -107,11 +137,11 @@ class NodeModuleTests(unittest.TestCase):
                 )
 
             self.assertEqual(applied, 0)
+            self.assertEqual(len(runner.config_pairs), 2)
+            self.assertTrue(all(not path.exists() for pair in runner.config_pairs for path in pair))
             install_argv = runner.calls[-1][0]
             self.assertEqual(install_argv[:3], ["npm", "install", "--global"])
             self.assertIn(f"--prefix={home / '.npm-global'}", install_argv)
-            self.assertIn("--userconfig=/dev/null", install_argv)
-            self.assertIn("--globalconfig=/dev/null", install_argv)
             self.assertEqual(install_argv[-1], "typescript")
             self.assertIn("PATH", detail)
             self.assertFalse(runner.calls[-1][1]["privileged"])
@@ -488,7 +518,7 @@ class FlatpakModuleTests(unittest.TestCase):
 
         runner = Runner()
         payload, code, _detail = flatpak.collect({"run_command": runner})
-        self.assertEqual(code, 20)
+        self.assertEqual(code, 0)
         self.assertEqual({item["scope"] for item in payload["apps"]}, {"user", "system"})
         self.assertEqual(len(payload["remotes"]), 1)
         self.assertEqual(payload["remotes"][0]["scope"], "user")
@@ -496,6 +526,25 @@ class FlatpakModuleTests(unittest.TestCase):
         self.assertNotIn("user:pass", repr(payload))
         self.assertTrue(all(not kwargs["privileged"] for _argv, kwargs in runner.calls))
         self.assertTrue(all(".var/app" not in " ".join(argv) for argv, _kwargs in runner.calls))
+        self.assertFalse(any(argv[:2] == ["flatpak", "override"] for argv, _kwargs in runner.calls))
+
+    def test_real_scope_failure_is_partial_without_exposing_raw_output(self) -> None:
+        sentinel = "flatpak-fixture-auth-token-83"
+
+        def runner(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            scope = "user" if "--user" in argv else "system"
+            if scope == "system":
+                return subprocess.CompletedProcess(argv, 19, "", sentinel)
+            if argv[1] == "remotes":
+                return subprocess.CompletedProcess(
+                    argv, 0, "Name\tURL\nflathub\thttps://flathub.org/repo/flathub.flatpakrepo\n", ""
+                )
+            return subprocess.CompletedProcess(argv, 0, "Application\tOrigin\norg.example.App\tflathub\n", "")
+
+        payload, code, detail = flatpak.collect({"run_command": runner})
+        self.assertEqual(code, 20)
+        self.assertEqual(payload["permission_overrides"], [])
+        self.assertNotIn(sentinel, repr(payload) + detail)
 
     def test_apply_preserves_scope_and_skips_system_without_privilege(self) -> None:
         calls: list[tuple[list[str], dict[str, object]]] = []
@@ -611,7 +660,7 @@ class GnomeModuleTests(unittest.TestCase):
                 "run_command": runner,
             }
         )
-        self.assertEqual(code, 20)
+        self.assertEqual(code, 0)
         self.assertIn("[desktop/interface]", payload["dconf"])
         self.assertIn("{{HOSTNAME}}", payload["dconf"])
         self.assertNotIn("online-accounts", payload["dconf"])
