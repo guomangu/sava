@@ -61,6 +61,8 @@ _HOSTNAME_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 _HOSTNAME_VALUE_RE = re.compile(
     r"^(?=.{1,253}$)" + _HOSTNAME_LABEL + r"(?:\." + _HOSTNAME_LABEL + r")*$"
 )
+_GNOME_EXTENSION_UUID_PATH_RE = re.compile(r"^\$\.modules\.gnome\.extensions\[\d+\]\.uuid$")
+_GNOME_EXTENSION_UUID_RE = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+$")
 _DROP = object()
 
 
@@ -448,6 +450,8 @@ def _pattern_findings(
     rules: dict[str, Any],
     source_username: str | None,
     source_hostname: str | None,
+    *,
+    allow_gnome_extension_uuid_email: bool = False,
 ) -> list[Finding]:
     findings: list[Finding] = []
     seen: set[str] = set()
@@ -470,7 +474,11 @@ def _pattern_findings(
         if matched and name not in seen:
             findings.append(Finding(_finding_location(location), name))
             seen.add(name)
-    if _EMAIL_RE.search(text) and "personal_email" not in seen:
+    if (
+        _EMAIL_RE.search(text)
+        and not allow_gnome_extension_uuid_email
+        and "personal_email" not in seen
+    ):
         findings.append(Finding(_finding_location(location), "personal_email"))
     # Also guard against other absolute home directories, after the exact
     # source HOME has first been normalized to {{HOME}} by sanitize_text.
@@ -507,7 +515,18 @@ def _audit_value(
 ) -> list[Finding]:
     findings: list[Finding] = []
     if isinstance(value, str):
-        return _pattern_findings(value, location, rules, source_username, source_hostname)
+        allow_extension_uuid_email = bool(
+            _GNOME_EXTENSION_UUID_PATH_RE.fullmatch(location)
+            and _GNOME_EXTENSION_UUID_RE.fullmatch(value)
+        )
+        return _pattern_findings(
+            value,
+            location,
+            rules,
+            source_username,
+            source_hostname,
+            allow_gnome_extension_uuid_email=allow_extension_uuid_email,
+        )
     if isinstance(value, dict):
         for key, child in value.items():
             key_text = str(key)
