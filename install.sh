@@ -30,44 +30,69 @@ if ((need_python == 0 && need_git == 0)); then
 fi
 
 if ((dry_run)); then
-    printf 'sava: dry-run; missing runtime prerequisites were not installed.\n' >&2
+    if ((need_python)); then
+        printf 'sava: Python 3.11+ is unavailable; dry-run cannot continue.\n' >&2
+        exit 1
+    fi
+    printf 'sava: [SKIPPED] optional prerequisite installation in dry-run.\n' >&2
+    exit 0
+fi
+
+# Python is the standard-library-only policy verifier. Never use DNF to
+# bootstrap it before its effective repositories and local signing keys can
+# be checked; Bash continues with user-space work only when Python is present.
+if ((need_python)); then
+    printf 'sava: Python 3.11+ is unavailable; DNF was not run because its repository policy could not be verified.\n' >&2
     exit 1
 fi
-if [[ $no_sudo == 1 ]]; then
-    printf 'sava: runtime prerequisites are missing and --no-sudo is active.\n' >&2
-    exit 1
+
+if ! command -v dnf5 >/dev/null 2>&1; then
+    printf 'sava: [SKIPPED] prerequisite package installation; DNF5 is unavailable.\n' >&2
+    exit 0
+fi
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || {
+    printf 'sava: [SKIPPED] prerequisite package installation; project path is unavailable.\n' >&2
+    exit 0
+}
+trusted_repositories=$(PYTHONDONTWRITEBYTECODE=1 python3 "$SCRIPT_DIR/scripts/lib/orchestrator.py" trusted-install-repositories 2>/dev/null)
+gate_status=$?
+if ((gate_status != 0)) || [[ ! $trusted_repositories =~ ^[A-Za-z0-9._:-]+(,[A-Za-z0-9._:-]+)*$ ]]; then
+    printf 'sava: [SKIPPED] prerequisite package installation; no verified Fedora repository set is available.\n' >&2
+    exit 0
 fi
 
 packages=()
-((need_python)) && packages+=(python3)
 ((need_git)) && packages+=(git)
-if command -v dnf5 >/dev/null 2>&1; then
-    package_manager=dnf5
-elif command -v dnf >/dev/null 2>&1; then
-    package_manager=dnf
-else
-    printf 'sava: no supported Fedora package manager is available to install prerequisites.\n' >&2
-    exit 1
+if ((${#packages[@]} == 0)); then
+    exit 0
+fi
+if [[ $no_sudo == 1 ]]; then
+    printf 'sava: [SKIPPED] optional system prerequisites; --no-sudo is active.\n' >&2
+    exit 0
 fi
 
-if [[ $(id -u 2>/dev/null || printf '1') == 0 ]]; then
-    "$package_manager" install -y --setopt=gpgcheck=True "${packages[@]}" </dev/null >/dev/null 2>&1 || {
-        printf 'sava: prerequisite installation failed; no interactive prompt was attempted.\n' >&2
-        exit 1
-    }
-else
+if [[ $(id -u 2>/dev/null || printf '1') != 0 ]]; then
     if ! command -v sudo >/dev/null 2>&1 || ! sudo -n -- true </dev/null >/dev/null 2>&1; then
-        printf 'sava: prerequisites are missing and non-interactive sudo is unavailable.\n' >&2
-        exit 1
+        printf 'sava: [SKIPPED] optional system prerequisites; non-interactive sudo is unavailable.\n' >&2
+        exit 0
     fi
-    sudo -n -- "$package_manager" install -y --setopt=gpgcheck=True "${packages[@]}" </dev/null >/dev/null 2>&1 || {
-        printf 'sava: prerequisite installation failed; no interactive prompt was attempted.\n' >&2
-        exit 1
+    sudo -n -- dnf5 "--repo=$trusted_repositories" install -y --setopt=gpgcheck=True "${packages[@]}" </dev/null >/dev/null 2>&1 || {
+        printf 'sava: [SKIPPED] optional system prerequisites; the verified DNF5 transaction failed.\n' >&2
+        exit 0
+    }
+else
+    dnf5 "--repo=$trusted_repositories" install -y --setopt=gpgcheck=True "${packages[@]}" </dev/null >/dev/null 2>&1 || {
+        printf 'sava: [SKIPPED] optional system prerequisites; the verified DNF5 transaction failed.\n' >&2
+        exit 0
     }
 fi
 
-if ! command -v python3 >/dev/null 2>&1 || ! python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' </dev/null >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1; then
-    printf 'sava: required runtime prerequisites remain unavailable.\n' >&2
+if ! python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' </dev/null >/dev/null 2>&1; then
+    printf 'sava: Python 3.11+ remains unavailable; Sava cannot continue.\n' >&2
     exit 1
+fi
+if ! command -v git >/dev/null 2>&1; then
+    printf 'sava: [SKIPPED] optional Git integration; core user-space configuration can continue.\n' >&2
 fi
 exit 0
