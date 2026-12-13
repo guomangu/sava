@@ -181,13 +181,18 @@ def _distrobox_rows(text: str, context: Mapping[str, Any]) -> tuple[list[dict[st
     malformed = False
     for line in text.splitlines():
         line = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", line).strip()
-        if not line or set(line) <= {"-", "|", " "}:
+        if not line or set(line) <= {"-", "=", "|", " "}:
             continue
         if "|" in line:
             columns = [cell.strip() for cell in line.split("|")]
         else:
             columns = re.split(r"\s{2,}", line, maxsplit=3)
-        if len(columns) < 2 or columns[0].casefold() in {"id", "name", "container id"}:
+        if columns[0].casefold() in {"id", "name", "container id"}:
+            continue
+        if len(columns) < 2:
+            # A nonempty, non-separator row with an unknown shape may contain
+            # sensitive text. Discard it without reflecting its contents.
+            malformed = True
             continue
         # Current distrobox output is ID | NAME | STATUS | IMAGE. Some versions
         # omit the ID; recognize that shape without ever invoking inspect.
