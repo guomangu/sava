@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Collect and restore allowlisted, portable shell and dotfile settings."""
+
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+try:
+    from scripts.lib.dotfiles_engine import (
+        DotfileEngineError,
+        apply_files,
+        collect_allowed_files,
+    )
+except ImportError:  # Running the module file directly.
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from scripts.lib.dotfiles_engine import (  # type: ignore[no-redef]
+        DotfileEngineError,
+        apply_files,
+        collect_allowed_files,
+    )
+
+
+_SHELL_NAME_RE = re.compile(r"^[a-zA-Z0-9_.+-]{1,64}$")
+
+
+def _home(context: Mapping[str, Any]) -> str | os.PathLike[str] | None:
+    """Use only the explicit home provided by the caller; never infer HOME."""
+
+    value = context.get("home")
+    return value if isinstance(value, (str, os.PathLike)) and os.fspath(value) else None
+
+
+def _module_settings(context: Mapping[str, Any]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key in ("sync_path", "rules_path"):
+        value = context.get(key)
+        if isinstance(value, (str, os.PathLike)):
+            result[key] = value
+    return result
+
+
+def _shell_name(context: Mapping[str, Any]) -> str | None:
+    raw = context.get("shell")
+    if not isinstance(raw, str) or not raw:
+        return None
+    name = Path(raw).name
+    return name if _SHELL_NAME_RE.fullmatch(name) else None
+
+
+def collect(context: Mapping[str, Any]) -> tuple[dict[str, Any], int, str]:
+    """Return sanitized dotfile entries and a neutral shell name.
+
+    The HOME value and source identities must be explicitly injected by the
+    orchestrator. No directory walk or fallback to the process HOME occurs.
+    """
+
+    home = _home(context)
+    if home is None:
+        return {"shell": None, "dotfiles": []}, 10, "Home source indisponible."
+
+    skipped: list[tuple[str, str]] = []
+    try:
+        entries = collect_allowed_files(
+            home,
+            on_skip=lambda path, reason: skipped.append((path, reason)),
+            source_username=_identity(context, "source_username"),
+            source_hostname=_identity(context, "source_hostname"),
+            **_module_settings(context),
+        )
+    except (OSError, ValueError, TypeError):
+        # Exception messages may contain paths or values from user files.
+        return {"shell": _shell_name(context), "dotfiles": []}, 1, "Collecte des préférences indisponible."
+
+    payload = {"shell": _shell_name(context), "dotfiles": entries}
+    if skipped:
+        detail = f"{len(entries)} fichier(s) collecté(s); {len(skipped)} ignoré(s) par la politique de sécurité."
+        return payload, 20, detail
+    return payload, 0, f"{len(entries)} fichier(s) de configuration autorisé(s) collecté(s)."
+
+
+def _identity(context: Mapping[str, Any], key: str) -> str | None:
+    value = context.get(key)
+    return value if isinstance(value, str) and value else None
+
+
+def apply(payload: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, str]:
+    """Safely restore allowlisted text files using the reversible engine."""
+
+    home = _home(context)
+    if home is None:
+        return 10, "Home cible indisponible."
+    if not isinstance(payload, Mapping):
+        return 1, "Manifeste dotfiles invalide."
+    entries = payload.get("dotfiles", [])
+    if not isinstance(entries, Sequence) or isinstance(entries, (str, bytes, bytearray)):
+        return 1, "Liste de dotfiles invalide."
+
+    settings = _module_settings(context)
+    kwargs: dict[str, Any] = {
+        "dry_run": bool(context.get("dry_run", False)),
+        "fedora_version": context.get("target_fedora_version"),
+    }
+    backup_root = context.get("backup_root")
+    if isinstance(backup_root, (str, os.PathLike)):
+        kwargs["backup_root"] = backup_root
+    kwargs.update(settings)
+
+    try:
+        results = apply_files(entries, home, **kwargs)
+    except (OSError, ValueError, TypeError):
+        # Never copy exception text to logs: the engine may refer to a target path.
+        return 1, "Restauration des préférences refusée par les contrôles de sécurité."
+
+    counts: dict[str, int] = {}
+    for item in results:
+        state = item.get("status", "FAILED") if isinstance(item, Mapping) else "FAILED"
+        counts[str(state)] = counts.get(str(state), 0) + 1
+    failed = counts.get("FAILED", 0)
+    if failed:
+        summary = f"{failed} fichier(s) non appliqué(s); {counts.get('APPLIED', 0)} appliqué(s)."
+        return 20, summary
+    if bool(context.get("dry_run", False)):
+        return 0, f"Simulation : {len(results)} fichier(s) planifié(s), aucune écriture effectuée."
+    return 0, (
+        f"{counts.get('APPLIED', 0)} appliqué(s), "
+        f"{counts.get('UNCHANGED', 0)} déjà conforme(s)."
+    )
