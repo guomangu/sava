@@ -65,7 +65,73 @@ class OrchestratorCliTests(unittest.TestCase):
             self.assertEqual(blocked.returncode, 77)
             self.assertEqual(run.call_count, 1)
 
-    def test_install_script_uses_noninteractive_sudo_only(self) -> None:
+    def test_runtime_runner_uses_deterministic_environment_and_strips_sensitive_values(self) -> None:
+        sentinels = {
+            "GITHUB_TOKEN": "sava-test-github-secret",
+            "GH_TOKEN": "sava-test-gh-secret",
+            "NPM_TOKEN": "sava-test-npm-secret",
+            "NODE_AUTH_TOKEN": "sava-test-node-secret",
+            "NPM_CONFIG_USERCONFIG": "/private/fixture/.npmrc",
+            "npm_config_registry": "https://private-registry.example.invalid/",
+            "AWS_SECRET_ACCESS_KEY": "sava-test-aws-secret",
+            "GIT_ASKPASS": "/private/fixture/git-askpass",
+            "PIP_INDEX_URL": "https://fixture-user:fixture-password@example.invalid/simple",
+            "HTTPS_PROXY": "http://proxy-user:proxy-password@proxy.example.invalid:8080",
+            "PYTHONPATH": "/home/private-user/work/private-python",
+            "SAVA_PRIVATE_CONFIG": "/home/private-user/.config/secrets.ini",
+        }
+        safe_session = {
+            "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+            "XDG_RUNTIME_DIR": "/run/user/1000",
+            "DISPLAY": ":0",
+            "WAYLAND_DISPLAY": "wayland-0",
+        }
+        with patch.dict(
+            os.environ,
+            {**sentinels, **safe_session, "PATH": "/tmp/sava-fake-bin:/usr/bin:/tmp/sava-fake-bin:relative-bin"},
+            clear=False,
+        ), patch("scripts.lib.runtime.subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess(["npm", "--version"], 0, "10.0.0", "")
+            runner = make_command_runner(home="/tmp/sava-test-home", no_sudo=True)
+            first = runner(["npm", "--version"])
+            second = runner(["npm", "--version"])
+
+        self.assertEqual(first.returncode, 0)
+        self.assertEqual(second.returncode, 0)
+        self.assertEqual(run.call_count, 2)
+        first_child = run.call_args_list[0].kwargs
+        second_child = run.call_args_list[1].kwargs
+        child_environment = first_child["env"]
+        self.assertEqual(Path(first_child["cwd"]).resolve(), Path("/"))
+        self.assertEqual(Path(second_child["cwd"]).resolve(), Path("/"))
+        self.assertEqual(child_environment["HOME"], "/tmp/sava-test-home")
+        self.assertEqual(child_environment["PATH"], second_child["env"]["PATH"])
+        self.assertEqual(
+            child_environment["PATH"],
+            os.pathsep.join(
+                [
+                    "/usr/local/sbin",
+                    "/usr/local/bin",
+                    "/usr/sbin",
+                    "/usr/bin",
+                    "/sbin",
+                    "/bin",
+                    "/tmp/sava-fake-bin",
+                    "/tmp/sava-test-home/.local/bin",
+                    "/tmp/sava-test-home/.npm-global/bin",
+                    "/tmp/sava-test-home/.cargo/bin",
+                    "/tmp/sava-test-home/.bun/bin",
+                    "/tmp/sava-test-home/.deno/bin",
+                ]
+            ),
+        )
+        for name, value in sentinels.items():
+            self.assertNotIn(name, child_environment)
+            self.assertNotIn(value, child_environment.values())
+        for name, value in safe_session.items():
+            self.assertEqual(child_environment[name], value)
+
+    def test_install_fails_closed_when_python_runtime_is_missing(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             fake_bin = root / "bin"
@@ -73,6 +139,12 @@ class OrchestratorCliTests(unittest.TestCase):
             trace = root / "sudo-args"
             dnf_trace = root / "dnf-called"
             (fake_bin / "id").write_text("#!/bin/sh\nprintf '1000\\n'\n", encoding="utf-8")
+            (fake_bin / "dirname").write_text(
+                "#!/bin/sh\n"
+                "[ \"$1\" = '--' ] && shift\n"
+                "case \"$1\" in */*) printf '%s\\n' \"${1%/*}\" ;; *) printf '.\\n' ;; esac\n",
+                encoding="utf-8",
+            )
             (fake_bin / "sudo").write_text(
                 "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SAVA_SUDO_TRACE\"\nexit 1\n",
                 encoding="utf-8",
@@ -100,9 +172,109 @@ class OrchestratorCliTests(unittest.TestCase):
             )
 
             self.assertEqual(result.returncode, 1)
-            self.assertEqual(trace.read_text(encoding="utf-8").splitlines(), ["-n -- true"])
+            self.assertFalse(trace.exists())
             self.assertFalse(dnf_trace.exists())
-            self.assertIn("non-interactive sudo is unavailable", result.stderr)
+            self.assertIn("Python 3.11+ is unavailable", result.stderr)
+            self.assertIn("DNF was not run", result.stderr)
+
+    def _run_install_with_fake_repository_gate(
+        self, gate_result: str
+    ) -> tuple[subprocess.CompletedProcess[str], list[str], list[str], list[str], list[str]]:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            dnf_trace = root / "dnf-calls.log"
+            sudo_trace = root / "sudo-calls.log"
+            rpm_trace = root / "rpm-calls.log"
+            python_trace = root / "python-calls.log"
+
+            (fake_bin / "id").write_text("#!/bin/sh\nprintf '1000\\n'\n", encoding="utf-8")
+            (fake_bin / "dirname").write_text(
+                "#!/bin/sh\n"
+                "[ \"$1\" = '--' ] && shift\n"
+                "case \"$1\" in */*) printf '%s\\n' \"${1%/*}\" ;; *) printf '.\\n' ;; esac\n",
+                encoding="utf-8",
+            )
+            (fake_bin / "python3").write_text(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SAVA_PYTHON_TRACE\"\n"
+                "[ \"$1\" = '-c' ] && exit 0\n"
+                "case \"$1\" in */scripts/lib/orchestrator.py)\n"
+                "  if [ \"$SAVA_GATE_RESULT\" = success ]; then printf 'fedora,updates\\n'; exit 0; fi\n"
+                "  exit 77 ;;\n"
+                "esac\nexit 2\n",
+                encoding="utf-8",
+            )
+            (fake_bin / "sudo").write_text(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SAVA_SUDO_TRACE\"\n"
+                "[ \"$1\" = '-n' ] || exit 3\nshift\n"
+                "[ \"$1\" = '--' ] && shift\n"
+                "[ \"$1\" = true ] && exit 0\n"
+                "exec \"$@\"\n",
+                encoding="utf-8",
+            )
+            (fake_bin / "dnf5").write_text(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SAVA_DNF_TRACE\"\nexit 0\n",
+                encoding="utf-8",
+            )
+            for command in ("rpm", "rpmkeys"):
+                (fake_bin / command).write_text(
+                    "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SAVA_RPM_TRACE\"\nexit 0\n",
+                    encoding="utf-8",
+                )
+            for path in fake_bin.iterdir():
+                path.chmod(0o700)
+
+            environment = {
+                "PATH": str(fake_bin),
+                "HOME": str(root / "fixture-home"),
+                "SAVA_GATE_RESULT": gate_result,
+                "SAVA_DNF_TRACE": str(dnf_trace),
+                "SAVA_SUDO_TRACE": str(sudo_trace),
+                "SAVA_RPM_TRACE": str(rpm_trace),
+                "SAVA_PYTHON_TRACE": str(python_trace),
+            }
+            result = subprocess.run(
+                [shutil.which("bash") or "/bin/bash", str(PROJECT_ROOT / "install.sh")],
+                env=environment,
+                cwd=PROJECT_ROOT,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+
+            def lines(path: Path) -> list[str]:
+                return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+            return result, lines(dnf_trace), lines(sudo_trace), lines(rpm_trace), lines(python_trace)
+
+    def test_install_skips_dnf_transaction_and_key_import_when_repo_gate_fails(self) -> None:
+        result, dnf_calls, sudo_calls, rpm_calls, python_calls = self._run_install_with_fake_repository_gate("fail")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("no verified Fedora repository set", result.stderr)
+        self.assertTrue(any("trusted-install-repositories" in call for call in python_calls))
+        self.assertEqual(dnf_calls, [])
+        self.assertEqual(sudo_calls, [])
+        self.assertFalse(any("--import" in call.split() for call in rpm_calls))
+
+    def test_install_scopes_successful_gate_transaction_to_exact_verified_repositories(self) -> None:
+        result, dnf_calls, sudo_calls, rpm_calls, python_calls = self._run_install_with_fake_repository_gate("success")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(any("trusted-install-repositories" in call for call in python_calls))
+        self.assertEqual(dnf_calls, ["--repo=fedora,updates install -y --setopt=gpgcheck=True git"])
+        self.assertEqual(
+            sudo_calls,
+            [
+                "-n -- true",
+                "-n -- dnf5 --repo=fedora,updates install -y --setopt=gpgcheck=True git",
+            ],
+        )
+        self.assertNotIn("rpmfusion", " ".join(dnf_calls + sudo_calls))
+        self.assertFalse(any("--import" in call.split() for call in rpm_calls))
 
     def test_entry_wrappers_run_install_first_and_forward_options(self) -> None:
         for operation in ("export", "import"):
