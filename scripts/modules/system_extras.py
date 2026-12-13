@@ -99,6 +99,9 @@ def _allowed_paths(context: Mapping[str, Any], key: str, suffixes: set[str]) -> 
 
 
 def _unit_names(output: str, context: Mapping[str, Any]) -> tuple[list[str], bool]:
+    nonempty_lines = [line.strip() for line in output.splitlines() if line.strip()]
+    if nonempty_lines == ["0 unit files listed."]:
+        return [], False
     names: set[str] = set()
     malformed = False
     for line in output.splitlines():
