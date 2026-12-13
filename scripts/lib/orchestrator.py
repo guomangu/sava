@@ -75,6 +75,7 @@ DEFAULT_MODULE_ORDER = tuple(MODULE_FILE_NAMES)
 STATUS_BY_CODE = {0: "OK", 10: "SKIPPED", 20: "PARTIAL", 1: "FAILED"}
 MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 MAX_REPORT_BYTES = 1024 * 1024
+_REPO_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
 
 @dataclass(frozen=True)
@@ -165,6 +166,61 @@ def _load_module(name: str, project_root: Path) -> ModuleType:
         sys.modules.pop(module_key, None)
         raise
     return module
+
+
+def verified_install_repository_ids(
+    project_root: str | os.PathLike[str] | None = None,
+    module_registry: Mapping[str, ModuleType] | None = None,
+) -> list[str]:
+    """Return only DNF repository IDs approved by the Fedora module gate.
+
+    This read-only preflight exists for ``install.sh``. It never falls back to
+    parsing repository files itself, and an unavailable module, malformed
+    result, or empty policy result fails closed as an empty list.
+    """
+
+    root = Path(project_root).resolve() if project_root is not None else PROJECT_ROOT
+    try:
+        sync, rules = _load_configuration(root)
+        module = (
+            module_registry["dnf"]
+            if module_registry is not None and "dnf" in module_registry
+            else _load_module("dnf", root)
+        )
+        validator = getattr(module, "verified_fedora_repository_ids", None)
+        if not callable(validator):
+            return []
+        # This context points HOME at the portable project and exposes only
+        # read-only, non-privileged DNF inspection to the validator.
+        context = _make_context(
+            project_root=root,
+            home=root,
+            dry_run=True,
+            no_sudo=True,
+            no_gui=True,
+            verbose=False,
+            source_username=None,
+            source_hostname=None,
+            source_fedora_version=None,
+            target_fedora_version=None,
+            arch=None,
+            sync=sync,
+            rules=rules,
+        )
+        raw_ids = validator(context)
+        if not isinstance(raw_ids, (list, tuple)) or not raw_ids:
+            return []
+        result: list[str] = []
+        for repo_id in raw_ids:
+            if not isinstance(repo_id, str) or not _REPO_ID_RE.fullmatch(repo_id):
+                return []
+            if repo_id not in result:
+                result.append(repo_id)
+        return sorted(result)
+    except Exception:
+        # A failed trust check is an expected skip condition, never a reason
+        # to run a package transaction with default-enabled repositories.
+        return []
 
 
 def _load_identity() -> tuple[str | None, str | None]:
@@ -970,6 +1026,7 @@ def run_import(
 def _cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Export or restore portable Sava configuration.")
     subparsers = parser.add_subparsers(dest="operation", required=True)
+    subparsers.add_parser("trusted-install-repositories", help="read-only fail-closed DNF5 preflight for install.sh")
     export_parser = subparsers.add_parser("export", help="collect and atomically publish sava-manifest.json")
     import_parser = subparsers.add_parser("import", help="validate and apply sava-manifest.json")
     for command in (export_parser, import_parser):
@@ -989,6 +1046,13 @@ def _cli_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _cli_parser()
     arguments = parser.parse_args(argv)
+    if arguments.operation == "trusted-install-repositories":
+        repositories = verified_install_repository_ids()
+        if not repositories:
+            print("sava: trusted Fedora repositories unavailable; prerequisite package install skipped", file=sys.stderr)
+            return 77
+        print(",".join(repositories))
+        return 0
     if arguments.operation == "export":
         return run_export(
             manifest_path=arguments.manifest,
