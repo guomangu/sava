@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import re
+import tomllib
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -66,6 +67,51 @@ def _module_settings(context: Mapping[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _sync_configuration(context: Mapping[str, Any]) -> Mapping[str, Any]:
+    supplied = context.get("sync")
+    if isinstance(supplied, Mapping):
+        return supplied
+    configured_path = context.get("sync_path")
+    path = (
+        Path(configured_path)
+        if isinstance(configured_path, (str, os.PathLike))
+        else Path(__file__).resolve().parents[2] / "config" / "sync.toml"
+    )
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+        return {}
+
+
+def _generic_dotfile_allowlist(context: Mapping[str, Any]) -> list[str]:
+    """Exclude IDE-owned files only by exact intersection with dotfile allow."""
+
+    sync = _sync_configuration(context)
+    if not sync:
+        raise DotfileEngineError("Sava dotfiles policy is unavailable")
+    dotfiles = sync.get("dotfiles", {})
+    if not isinstance(dotfiles, Mapping):
+        raise DotfileEngineError("Sava dotfiles allowlist is invalid")
+    global_allow = dotfiles.get("allow", [])
+    if not isinstance(global_allow, list):
+        raise DotfileEngineError("Sava dotfiles allowlist is invalid")
+    if any(not isinstance(path, str) for path in global_allow):
+        raise DotfileEngineError("Sava dotfiles allowlist is invalid")
+    exact_allow = list(global_allow)
+    modules = sync.get("modules", {})
+    if not isinstance(modules, Mapping):
+        raise DotfileEngineError("Sava module policy is invalid")
+    ide = modules.get("ide_and_editors", {}) if isinstance(modules, Mapping) else {}
+    if not isinstance(ide, Mapping):
+        raise DotfileEngineError("Sava IDE allowlist is invalid")
+    settings = ide.get("editor_settings_allow", []) if isinstance(ide, Mapping) else []
+    if not isinstance(settings, list) or any(not isinstance(path, str) for path in settings):
+        raise DotfileEngineError("Sava IDE allowlist is invalid")
+    ide_allow = set(settings)
+    excluded = set(exact_allow) & ide_allow
+    return [path for path in exact_allow if path not in excluded]
+
+
 def _shell_name(context: Mapping[str, Any]) -> str | None:
     raw = context.get("shell")
     if not isinstance(raw, str) or not raw:
@@ -95,6 +141,7 @@ def collect(context: Mapping[str, Any]) -> tuple[dict[str, Any], int, str]:
     try:
         entries = collect_allowed_files(
             home,
+            allowlist=_generic_dotfile_allowlist(context),
             on_skip=lambda path, reason: skipped.append((path, reason)),
             source_username=_identity(context, "source_username"),
             source_hostname=_identity(context, "source_hostname"),

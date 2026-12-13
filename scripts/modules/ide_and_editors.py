@@ -14,13 +14,19 @@ from typing import Any
 
 try:
     from scripts.lib.dotfiles_engine import DotfileEngineError, apply_files, collect_allowed_files
-    from scripts.lib.sanitizer import SanitizationError, audit_value, canonical_json, sanitize_value
+    from scripts.lib.sanitizer import SanitizationError, _sensitive_key, audit_value, canonical_json, sanitize_value
 except ImportError:  # Running the module file directly.
     import sys
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from scripts.lib.dotfiles_engine import DotfileEngineError, apply_files, collect_allowed_files  # type: ignore[no-redef]
-    from scripts.lib.sanitizer import SanitizationError, audit_value, canonical_json, sanitize_value  # type: ignore[no-redef]
+    from scripts.lib.sanitizer import (  # type: ignore[no-redef]
+        SanitizationError,
+        _sensitive_key,
+        audit_value,
+        canonical_json,
+        sanitize_value,
+    )
 
 
 _EDITOR_COMMANDS = {
@@ -176,31 +182,102 @@ def _sanitize_json_entries(
     *,
     collecting: bool,
 ) -> tuple[list[dict[str, Any]], int]:
-    """Apply the structured secret-key policy to JSON settings files."""
+    """Remove unsafe JSON subtrees and audit every retained document."""
 
     safe_entries: list[dict[str, Any]] = []
     rejected = 0
+    dropped = object()
+    home = context.get("home") if collecting else None
+    fedora_version = context.get("source_fedora_version") if collecting else None
+    identities = _identities(context) if collecting else {}
+    rules = context.get("rules")
 
-    def remove_sensitive_keys(value: Any) -> tuple[Any, bool]:
-        changed = False
+    def audit_args() -> dict[str, Any]:
+        return {"rules": rules, **identities}
+
+    def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate JSON key")
+            result[key] = value
+        return result
+
+    def sanitize_node(value: Any) -> tuple[Any, int]:
+        removed = 0
         if isinstance(value, dict):
-            result: dict[str, Any] = {}
-            for key, child in value.items():
-                if isinstance(key, str) and _SENSITIVE_JSON_KEY_RE.search(key):
-                    changed = True
+            cleaned_object: dict[str, Any] = {}
+            blocked_keys: set[str] = set()
+            for raw_key, child in value.items():
+                if not isinstance(raw_key, str):
+                    removed += 1
                     continue
-                cleaned, nested_change = remove_sensitive_keys(child)
-                result[key] = cleaned
-                changed = changed or nested_change
-            return result, changed
+                if _SENSITIVE_JSON_KEY_RE.search(raw_key) or _sensitive_key(raw_key, rules if isinstance(rules, dict) else {}):
+                    removed += 1
+                    continue
+                try:
+                    key = sanitize_value(
+                        raw_key,
+                        home=home,
+                        fedora_version=fedora_version,
+                        rules=rules,
+                        **identities,
+                    )
+                    if not isinstance(key, str) or audit_value(key, **audit_args()):
+                        removed += 1
+                        continue
+                except (SanitizationError, TypeError, ValueError):
+                    removed += 1
+                    continue
+
+                clean_child, child_removed = sanitize_node(child)
+                removed += child_removed
+                if clean_child is dropped:
+                    continue
+                try:
+                    if audit_value({key: clean_child}, **audit_args()):
+                        removed += 1
+                        continue
+                except (SanitizationError, TypeError, ValueError):
+                    removed += 1
+                    continue
+                if key in blocked_keys:
+                    removed += 1
+                    continue
+                if key in cleaned_object:
+                    del cleaned_object[key]
+                    blocked_keys.add(key)
+                    removed += 2
+                    continue
+                cleaned_object[key] = clean_child
+            if value and not cleaned_object and removed:
+                return dropped, removed
+            return cleaned_object, removed
+
         if isinstance(value, list):
-            result_list: list[Any] = []
+            cleaned_list: list[Any] = []
             for child in value:
-                cleaned, nested_change = remove_sensitive_keys(child)
-                result_list.append(cleaned)
-                changed = changed or nested_change
-            return result_list, changed
-        return value, False
+                clean_child, child_removed = sanitize_node(child)
+                removed += child_removed
+                if clean_child is not dropped:
+                    cleaned_list.append(clean_child)
+            if value and not cleaned_list and removed:
+                return dropped, removed
+            return cleaned_list, removed
+
+        try:
+            cleaned_value = sanitize_value(
+                value,
+                home=home,
+                fedora_version=fedora_version,
+                rules=rules,
+                **identities,
+            )
+            if audit_value(cleaned_value, **audit_args()):
+                return dropped, 1
+            return cleaned_value, 0
+        except (SanitizationError, TypeError, ValueError):
+            return dropped, 1
 
     for entry in entries:
         if not isinstance(entry, Mapping) or not isinstance(entry.get("path"), str) or not isinstance(entry.get("content"), str):
@@ -210,29 +287,21 @@ def _sanitize_json_entries(
             safe_entries.append(dict(entry))
             continue
         try:
-            document = json.loads(entry["content"])
-            document, stripped_sensitive_key = remove_sensitive_keys(document)
-            clean = sanitize_value(
-                document,
-                home=context.get("home") if collecting else None,
-                fedora_version=context.get("source_fedora_version") if collecting else None,
-                rules=context.get("rules"),
-                **(_identities(context) if collecting else {}),
-            )
-            findings = audit_value(
-                clean,
-                rules=context.get("rules"),
-                **(_identities(context) if collecting else {}),
-            )
+            document = json.loads(entry["content"], object_pairs_hook=unique_object)
+            clean, removed = sanitize_node(document)
+            rejected += removed
+            if clean is dropped:
+                continue
+            # Re-audit the complete retained document before canonicalization.
+            # Findings are used only as a boolean and are never logged.
+            findings = audit_value(clean, **audit_args())
             if findings:
-                rejected += 1
+                rejected += len(findings)
                 continue
             cleaned_entry = dict(entry)
             cleaned_entry["content"] = canonical_json(clean)
             safe_entries.append(cleaned_entry)
-            if stripped_sensitive_key:
-                rejected += 1
-        except (json.JSONDecodeError, SanitizationError, TypeError, ValueError):
+        except (json.JSONDecodeError, RecursionError, SanitizationError, TypeError, ValueError):
             rejected += 1
     return safe_entries, rejected
 
@@ -267,18 +336,21 @@ def collect(context: Mapping[str, Any]) -> tuple[dict[str, Any], int, str]:
     rejected_json = 0
     home = context.get("home")
     if isinstance(home, (str, os.PathLike)) and os.fspath(home) and settings_paths:
+        deferred_json = [
+            path for path in settings_paths if PurePosixPath(path).suffix.casefold() == ".json"
+        ]
         try:
-            payload["settings"] = collect_allowed_files(
+            raw_settings = collect_allowed_files(
                 home,
                 allowlist=settings_paths,
+                defer_json_audit=deferred_json,
                 on_skip=lambda path, reason: skipped.append((path, reason)),
                 sync_path=context.get("sync_path"),
                 rules_path=context.get("rules_path"),
                 **_identities(context),
             )
-            payload["settings"], rejected_json = _sanitize_json_entries(
-                payload["settings"], context, collecting=True
-            )
+            safe_settings, rejected_json = _sanitize_json_entries(raw_settings, context, collecting=True)
+            payload["settings"] = safe_settings
             partial = partial or bool(rejected_json)
         except (DotfileEngineError, OSError, TypeError, ValueError):
             partial = True
