@@ -1,0 +1,55 @@
+# Limites des modules Sava
+
+Sava privilégie les identifiants portables et les petits fichiers texte
+explicitement autorisés. Les listes et fichiers non disponibles sur une
+machine ne déclenchent pas une recherche récursive ni une collecte de
+remplacement plus large.
+
+## États de traitement
+
+| État | Signification |
+| --- | --- |
+| `OK` | Le traitement demandé s’est achevé. |
+| `SKIPPED` | Le module est désactivé, son outil est absent ou aucune configuration autorisée n’est disponible. |
+| `PARTIAL` | Un outil présent a échoué, une sortie est ambiguë, une permission manque ou certains éléments ne peuvent pas être restaurés. Les éléments indépendants continuent. |
+| `FAILED` | La structure est invalide ou une erreur empêche le module de poursuivre de façon sûre. |
+
+L’export assainit les valeurs, puis audite le manifeste complet avant sa
+publication atomique. Un module `PARTIAL` n’empêche pas la publication si cet
+audit réussit. Une erreur d’audit ne remplace pas le manifeste existant.
+L’import valide d’abord le manifeste, puis continue entre modules et, lorsque
+le module le permet, entre éléments. Les échecs et détails sont expurgés : les
+sorties brutes, valeurs de configuration, chemins privés et secrets ne sont
+pas consignés.
+
+## Limites par famille
+
+| Famille | Collecte et restauration |
+| --- | --- |
+| DNF5 | Enregistre des noms de paquets et des identifiants de dépôts vérifiés; ne fige pas les versions et ne fait pas de correspondance de remplacement, notamment de `system76-scheduler` vers `scx-scheds`. Si un nom source manque sur la cible, les paquets disponibles sont traités et le module retourne `PARTIAL`. Les fichiers de dépôts Fedora ne sont pas copiés et les dépôts tiers non vérifiés ne sont pas activés automatiquement. |
+| Flatpak | Préserve la portée `user` ou `system`, les remotes, identifiants d’applications et overrides autorisés. Les données applicatives ne sont jamais copiées; les opérations système peuvent être partielles sans `sudo -n`. |
+| GNOME | Limite dconf aux préfixes configurés, collecte les états et UUID d’extensions et les associations MIME autorisées. Les extensions sont contrôlées selon la version GNOME cible; les trousseaux et comptes ne migrent pas. |
+| Dotfiles et shell | Lit les chemins exacts de `dotfiles.allow`; les scripts de démarrage, historiques, identifiants, caches et profils ne sont pas parcourus. |
+| Node | Collecte des noms de paquets globaux. Le fichier brut `.npmrc`, ses tokens et réglages non allowlistés ne sont pas lus. |
+| Python | Collecte des identifiants d’outils `uv`, `pipx` et plugins Poetry; ne copie pas environnements virtuels, configuration de dépôts ou credentials. |
+| Rust | Collecte toolchains, targets, composants et noms de crates; ne copie pas la configuration Cargo ni ses credentials. |
+| Go et autres langages | Collecte des identifiants de Go, mise, asdf, gems, Composer et candidats SDKMAN. SDKMAN est collecté à titre informatif, mais son installation automatisée est interactive/variable : si des candidats SDKMAN sont présents, la restauration est `PARTIAL`. L’authentification Composer est exclue. |
+| IDE et éditeurs | Collecte des IDs d’extensions et des seuls fichiers de réglage exacts énumérés dans `editor_settings_allow`. Comptes, profils, synchronisation, stockages globaux/de workspace, caches et plugins téléchargés sont exclus. |
+| Conteneurs | Collecte des déclarations Distrobox/Toolbox, jamais le contenu, les images ou volumes. Les Quadlets acceptés sont uniquement les fichiers `.container` dont chaque chemin exact figure dans `modules.containers.quadlet_file_allow` **et** `dotfiles.allow`. Aucune découverte automatique n’est faite; les deux listes sont vides par défaut. Les formats `.volume`, `.network` et les clés non autorisées restent exclus. |
+| Outils IA et CLI | Collecte seulement les IDs autorisés pour extensions GitHub et plugins krew/Helm. Les noms de modèles Ollama ne sont jamais listés, exportés ou restaurés; aucune commande `ollama list` n’est exécutée. Les profils et credentials cloud sont exclus. Si Helm ne fournit aucune source sûre pour un plugin absent, Sava ne l’invente pas et retourne `PARTIAL`. |
+| Gestionnaires supplémentaires | Collecte des noms Homebrew, Snap et AppMan. AppMan n’installe un paquet que si une configuration AppMan existe déjà sur la cible; Sava ne crée pas cette configuration. Snap peut nécessiter un droit système non disponible sans invite. |
+| Dépôts Git / Topgrade | Seules les destinations de dépôts déclarées dans la configuration Topgrade explicitement autorisée sont conservées. Sava ne collecte ni origine distante ni contenu, et ne clone rien. Sans origine publique approuvée, une destination absente sur la cible reste déclarative et l’import peut être `PARTIAL`. |
+| Extras système | Peut collecter les noms des unités user activées et les noms de polices, jamais les fichiers de polices. Les fichiers `.service`/`.timer` ne sont lus que depuis `.config/systemd/user/<nom>` et si le chemin exact est présent dans `modules.system_extras.user_unit_file_allow` **et** `dotfiles.allow`. Il n’y a pas de découverte automatique; les deux listes sont vides par défaut. L’import peut activer une unité déclarée, sans la démarrer. Les firmwares sont exclus. |
+
+Les allowlists vides Quadlet et systemd user sont intentionnelles : pour inclure
+un fichier texte particulier, ajoutez son chemin exact à la clé du module
+concernée et à `dotfiles.allow`. Les contrôles de chemin refusent les liens
+symboliques et chaque contenu doit passer l’assainisseur et l’audit.
+
+## Ce qui ne devient jamais un artefact
+
+Le manifeste ne contient pas de secrets, mots de passe, clés privées, cookies,
+comptes ou credentials; ni données de projets ou dépôts, profils de navigateur
+ou d’éditeur, médias, documents, modèles ou données applicatives, fichiers de
+polices, images ou volumes de conteneurs. Les modules ne répercutent pas les
+sorties brutes des commandes dans le manifeste, la console ou le rapport.
