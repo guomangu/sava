@@ -50,7 +50,8 @@ enabled = true
 collect_user_and_system_scopes = true
 collect_remotes = true
 collect_app_ids = true
-collect_permission_overrides = true
+# Disabled: overrides can encode absolute host paths and broaden sandbox access.
+collect_permission_overrides = false
 exclude_application_data = true
 
 [modules.gnome]
