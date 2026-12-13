@@ -109,12 +109,31 @@ collect_allowlisted_text_settings = true
 collect_neovim_configuration = true
 exclude_editor_account_storage = true
 exclude_downloaded_editor_plugins = true
+editor_settings_allow = [
+  ".config/Code/User/settings.json",
+  ".config/Code/User/keybindings.json",
+  ".config/VSCodium/User/settings.json",
+  ".config/VSCodium/User/keybindings.json",
+  ".config/Cursor/User/settings.json",
+  ".config/Cursor/User/keybindings.json",
+  ".config/Windsurf/User/settings.json",
+  ".config/Windsurf/User/keybindings.json",
+  ".config/Antigravity/User/settings.json",
+  ".config/Antigravity/User/keybindings.json",
+  ".config/zed/settings.json",
+  ".config/zed/keymap.json",
+  ".config/nvim/init.lua",
+  ".config/nvim/lazy-lock.json",
+  ".vimrc",
+]
+editor_cli_names = ["code", "codium", "cursor", "windsurf", "antigravity"]
 
 [modules.containers]
 enabled = true
 collect_distrobox_declarations = true
 collect_toolbox_declarations = true
 collect_quadlet_text_config = true
+quadlet_file_allow = [] # Chemins HOME relatifs exacts; ajouter aussi à dotfiles.allow.
 exclude_container_images = true
 exclude_container_volumes = true
 exclude_environment_secrets = true
@@ -137,6 +156,7 @@ collect_appman_names = true
 [modules.git_repos]
 enabled = true
 collect_topgrade_repository_declarations = true
+topgrade_config_allow = [".config/topgrade.toml"]
 collect_repository_contents = false
 collect_private_repository_origins = false
 
@@ -144,6 +164,7 @@ collect_private_repository_origins = false
 enabled = true
 collect_user_service_names = true
 collect_allowlisted_user_service_files = true
+user_unit_file_allow = [] # Chemins HOME relatifs exacts; ajouter aussi à dotfiles.allow.
 collect_font_names = true
 copy_font_files = false
 collect_firmware = false
@@ -193,6 +214,16 @@ allow = [
   ".config/zed/keymap.json",
   ".config/nvim/init.lua",
   ".config/nvim/lazy-lock.json",
+  ".config/Code/User/settings.json",
+  ".config/Code/User/keybindings.json",
+  ".config/VSCodium/User/settings.json",
+  ".config/VSCodium/User/keybindings.json",
+  ".config/Cursor/User/settings.json",
+  ".config/Cursor/User/keybindings.json",
+  ".config/Windsurf/User/settings.json",
+  ".config/Windsurf/User/keybindings.json",
+  ".config/Antigravity/User/settings.json",
+  ".config/Antigravity/User/keybindings.json",
   ".vimrc",
   ".config/mimeapps.list",
 ]
