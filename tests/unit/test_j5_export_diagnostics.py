@@ -71,6 +71,15 @@ def _context(
     return context
 
 
+def _write_allowlist(path: Path, relative: str) -> None:
+    path.write_text(
+        "[dotfiles]\n"
+        f'allow = ["{relative}"]\n'
+        "max_file_bytes = 1048576\n",
+        encoding="utf-8",
+    )
+
+
 class Dnf5QueryFormatRegressionTests(unittest.TestCase):
     def test_collection_requests_explicit_newlines_and_parses_multiple_names(self) -> None:
         packages = "ripgrep\nzoxide\nvim-enhanced\n"
@@ -232,8 +241,36 @@ class DotfileAndEditorOmissionTests(unittest.TestCase):
 
         self.assertEqual(code, 0, detail)
         self.assertEqual(payload["dotfiles"], [])
+        self.assertIn("empty_after_policy=1", detail)
+        self.assertNotIn(".gitconfig", detail)
         self.assertNotIn(user, repr(payload) + detail)
         self.assertNotIn(email, repr(payload) + detail)
+
+    def test_dotfiles_content_audit_reports_only_reason_counters(self) -> None:
+        relative = ".config/j5-diagnostics/private-settings.json"
+        path_sentinel = "/home/other-user/projects/j5-private-marker"
+        user_sentinel = "j5-fixture-source-user-61"
+        host_sentinel = "j5-fixture-source-host-61"
+        sync = _read_sync()
+        sync["dotfiles"]["allow"] = [relative]
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            home = root / "fixture-home"
+            target = home / relative
+            target.parent.mkdir(parents=True)
+            target.write_text(json.dumps({"lastProject": path_sentinel}), encoding="utf-8")
+            sync_path = root / "fixture-sync.toml"
+            _write_allowlist(sync_path, relative)
+            context = _context(home, sync=sync)
+            context["sync_path"] = sync_path
+            payload, code, detail = dotfiles_and_shell.collect(context)
+
+        self.assertEqual(code, 20)
+        self.assertIn("content_audit=1", detail)
+        self.assertEqual(payload["dotfiles"], [])
+        for marker in (relative, path_sentinel, user_sentinel, host_sentinel, str(home)):
+            self.assertNotIn(marker, repr(payload) + detail)
 
     def test_missing_editor_cli_is_skipped_when_allowlisted_setting_is_absent(self) -> None:
         setting = ".config/zed/settings.json"
@@ -253,6 +290,128 @@ class DotfileAndEditorOmissionTests(unittest.TestCase):
         self.assertEqual(payload["extensions"], {})
         self.assertEqual(payload["settings"], [])
 
+    def test_dotfiles_does_not_duplicate_exact_ide_settings_allowlist(self) -> None:
+        setting = ".config/zed/settings.json"
+        sync = _read_sync()
+        self.assertIn(setting, sync["dotfiles"]["allow"])
+        self.assertIn(setting, sync["modules"]["ide_and_editors"]["editor_settings_allow"])
+
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / "fixture-home"
+            settings_path = home / setting
+            settings_path.parent.mkdir(parents=True)
+            settings_path.write_text(json.dumps({"fontSize": 14, "formatOnSave": True}), encoding="utf-8")
+            context = _context(home, available_tools=set(), sync=sync)
+            dotfiles_payload, dotfiles_code, dotfiles_detail = dotfiles_and_shell.collect(context)
+            ide_payload, ide_code, ide_detail = ide_and_editors.collect(context)
+
+        self.assertEqual(dotfiles_code, 0, dotfiles_detail)
+        self.assertNotIn(setting, {entry["path"] for entry in dotfiles_payload["dotfiles"]})
+        self.assertEqual(ide_code, 0, ide_detail)
+        self.assertEqual([entry["path"] for entry in ide_payload["settings"]], [setting])
+
+    def test_ide_external_home_json_leaf_is_removed_but_safe_preferences_remain(self) -> None:
+        setting = ".config/zed/settings.json"
+        sync = _read_sync()
+        sync["modules"]["ide_and_editors"]["editor_settings_allow"] = [setting]
+        sync["dotfiles"]["allow"] = sorted(set(sync["dotfiles"]["allow"]) | {setting})
+        external_path = "/home/other-user/projects/j5-private-marker"
+        document = {"fontSize": 14, "formatOnSave": True, "lastProject": external_path}
+
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / "fixture-home"
+            settings_path = home / setting
+            settings_path.parent.mkdir(parents=True)
+            settings_path.write_text(json.dumps(document), encoding="utf-8")
+            context = _context(home, available_tools=set(), sync=sync)
+            payload, code, detail = ide_and_editors.collect(context)
+
+        self.assertEqual(code, 20)
+        self.assertIn("json_value_rejected=1", detail)
+        self.assertEqual(len(payload["settings"]), 1)
+        safe_document = json.loads(payload["settings"][0]["content"])
+        self.assertEqual(safe_document, {"fontSize": 14, "formatOnSave": True})
+        self.assertNotIn(setting, detail)
+        for marker in (external_path, "source-user", str(context["home"])):
+            self.assertNotIn(marker, repr(payload) + detail)
+
+    def test_ide_email_and_secret_leaves_are_removed_without_losing_other_values(self) -> None:
+        setting = ".config/zed/settings.json"
+        sync = _read_sync()
+        sync["modules"]["ide_and_editors"]["editor_settings_allow"] = [setting]
+        sync["dotfiles"]["allow"] = sorted(set(sync["dotfiles"]["allow"]) | {setting})
+        email = "j5-fixture-person@example.invalid"
+        secret = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+        document = {"fontSize": 15, "userEmail": email, "accessToken": secret}
+
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / "fixture-home"
+            settings_path = home / setting
+            settings_path.parent.mkdir(parents=True)
+            settings_path.write_text(json.dumps(document), encoding="utf-8")
+            context = _context(home, available_tools=set(), sync=sync)
+            payload, code, detail = ide_and_editors.collect(context)
+
+        self.assertEqual(code, 20)
+        self.assertRegex(detail, r"json_value_rejected=[1-9][0-9]*")
+        self.assertEqual(len(payload["settings"]), 1)
+        safe_document = json.loads(payload["settings"][0]["content"])
+        self.assertEqual(safe_document, {"fontSize": 15})
+        self.assertNotIn(email, repr(payload) + detail)
+        self.assertNotIn(secret, repr(payload) + detail)
+        for marker in (setting, context["source_username"], context["source_hostname"], str(context["home"])):
+            self.assertNotIn(marker, detail)
+
+    def test_ide_invalid_json_is_rejected_as_a_whole_without_echoing_content(self) -> None:
+        setting = ".config/zed/settings.json"
+        sync = _read_sync()
+        sync["modules"]["ide_and_editors"]["editor_settings_allow"] = [setting]
+        sync["dotfiles"]["allow"] = sorted(set(sync["dotfiles"]["allow"]) | {setting})
+        cases = (
+            ("syntax", '{"fontSize": 14, j5-invalid-json-marker}', "j5-invalid-json-marker"),
+            ("duplicate key", '{"fontSize": 14, "fontSize": "j5-duplicate-marker"}', "j5-duplicate-marker"),
+        )
+        for label, malformed, marker in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as directory:
+                home = Path(directory) / "fixture-home"
+                settings_path = home / setting
+                settings_path.parent.mkdir(parents=True)
+                settings_path.write_text(malformed, encoding="utf-8")
+                context = _context(home, available_tools=set(), sync=sync)
+                payload, code, detail = ide_and_editors.collect(context)
+
+            self.assertEqual(code, 20)
+            self.assertIn("json_value_rejected=1", detail)
+            self.assertEqual(payload["settings"], [])
+            for redaction in (setting, marker, context["source_username"], context["source_hostname"], str(context["home"])):
+                self.assertNotIn(redaction, repr(payload) + detail)
+
+    def test_ide_document_with_only_rejected_leaves_is_not_published_as_empty_object(self) -> None:
+        setting = ".config/zed/settings.json"
+        sync = _read_sync()
+        sync["modules"]["ide_and_editors"]["editor_settings_allow"] = [setting]
+        sync["dotfiles"]["allow"] = sorted(set(sync["dotfiles"]["allow"]) | {setting})
+        email = "j5-empty-fixture@example.invalid"
+        secret = "ghp_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef"
+
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / "fixture-home"
+            settings_path = home / setting
+            settings_path.parent.mkdir(parents=True)
+            settings_path.write_text(
+                json.dumps({"userEmail": email, "accessToken": secret}),
+                encoding="utf-8",
+            )
+            context = _context(home, available_tools=set(), sync=sync)
+            payload, code, detail = ide_and_editors.collect(context)
+
+        self.assertEqual(code, 20)
+        self.assertRegex(detail, r"json_value_rejected=[1-9][0-9]*")
+        self.assertEqual(payload["settings"], [])
+        self.assertTrue(all(entry.get("content") != "{}" for entry in payload["settings"]))
+        self.assertNotIn(email, repr(payload) + detail)
+        self.assertNotIn(secret, repr(payload) + detail)
+
     def test_editor_file_empty_after_policy_is_intentional_skip(self) -> None:
         setting = ".config/zed/settings.json"
         sync = _read_sync()
@@ -270,6 +429,8 @@ class DotfileAndEditorOmissionTests(unittest.TestCase):
 
         self.assertEqual(code, 10, detail)
         self.assertEqual(payload["settings"], [])
+        self.assertIn("empty_after_policy=1", detail)
+        self.assertNotIn(setting, detail)
 
     def test_zed_source_home_path_is_tokenized_without_opening_home(self) -> None:
         setting = ".config/zed/settings.json"
@@ -278,16 +439,13 @@ class DotfileAndEditorOmissionTests(unittest.TestCase):
         sync["modules"]["ide_and_editors"]["editor_settings_allow"] = [setting]
 
         with tempfile.TemporaryDirectory() as directory:
-            context = _context(Path(directory) / "fixture-home", available_tools=set(), sync=sync)
-            # The path is injected as a sanitizer fixture. The engine is
-            # patched, so no /home directory is opened or created.
-            context["home"] = Path("/home/source-user")
-            context["source_username"] = None
-            context["source_hostname"] = None
-            source_path = "/home/source-user/projects/sava"
-            entry = {"path": setting, "content": json.dumps({"lastProject": source_path}), "mode": 0o600}
-            with patch.object(ide_and_editors, "collect_allowed_files", return_value=[entry]):
-                payload, code, detail = ide_and_editors.collect(context)
+            source_home = Path(directory) / "source-home-fixture"
+            settings_path = source_home / setting
+            settings_path.parent.mkdir(parents=True)
+            source_path = str(source_home / "projects" / "sava")
+            settings_path.write_text(json.dumps({"lastProject": source_path}), encoding="utf-8")
+            context = _context(source_home, available_tools=set(), sync=sync)
+            payload, code, detail = ide_and_editors.collect(context)
             self.assertEqual(code, 0, detail)
             self.assertEqual(len(payload["settings"]), 1)
             normalized = json.loads(payload["settings"][0]["content"])
@@ -309,18 +467,19 @@ class DotfileAndEditorOmissionTests(unittest.TestCase):
         sync["modules"]["ide_and_editors"]["editor_settings_allow"] = [setting]
 
         with tempfile.TemporaryDirectory() as directory:
-            context = _context(Path(directory) / "fixture-home", available_tools=set(), sync=sync)
-            context["home"] = Path("/home/source-user")
-            context["source_username"] = None
-            context["source_hostname"] = None
+            home = Path(directory) / "fixture-home"
+            settings_path = home / setting
+            settings_path.parent.mkdir(parents=True)
             sentinel = "/home/other-user/projects/private"
-            entry = {"path": setting, "content": json.dumps({"lastProject": sentinel}), "mode": 0o600}
-            with patch.object(ide_and_editors, "collect_allowed_files", return_value=[entry]):
-                payload, code, detail = ide_and_editors.collect(context)
+            settings_path.write_text(json.dumps({"lastProject": sentinel}), encoding="utf-8")
+            context = _context(home, available_tools=set(), sync=sync)
+            payload, code, detail = ide_and_editors.collect(context)
 
         self.assertEqual(code, 20)
         self.assertEqual(payload["settings"], [])
-        self.assertNotIn(sentinel, repr(payload) + detail)
+        self.assertIn("json_value_rejected=1", detail)
+        for marker in (setting, sentinel, "source-user", str(context["home"])):
+            self.assertNotIn(marker, repr(payload) + detail)
 
 
 if __name__ == "__main__":
