@@ -1,0 +1,84 @@
+# Sava
+
+Sava exporte la configuration portable d’un poste Fedora ou dérivé de Fedora
+dans un seul fichier déclaratif, `sava-manifest.json`, puis réapplique ce même
+fichier sur un autre ordinateur. Le dossier du projet est autonome : scripts,
+configuration, règles de sécurité et manifeste voyagent ensemble.
+
+Sava sauvegarde des identifiants de paquets et d’outils, des réglages autorisés
+et quelques déclarations système utilisateur. Il ne copie pas les vidéos,
+musiques, photos, documents, données applicatives, profils de navigateur,
+contenus de dépôts, images ou volumes de conteneurs, modèles Ollama, comptes,
+identifiants ou secrets.
+
+## Utilisation
+
+Sur l’ordinateur source, lancez une simulation puis créez le manifeste :
+
+```bash
+./export.sh --dry-run
+./export.sh
+```
+
+Transférez le dossier autonome vers l’autre ordinateur. Sur la cible, vérifiez
+le plan avant de l’appliquer :
+
+```bash
+./import.sh --dry-run
+./import.sh
+```
+
+Les deux scripts démarrent par `install.sh`, transmettent leurs options et
+n’affichent aucune invite interactive. Chaque opération privilégiée utilise
+uniquement `sudo -n`; si l’élévation est indisponible, l’opération est ignorée
+ou signalée comme `SKIPPED`/`PARTIAL`, et les autres modules continuent.
+
+Les options `--only MODULES`, `--skip MODULES`, `--no-sudo`, `--no-gui` et
+`--verbose` sont disponibles pour les deux opérations. `--only` et `--skip`
+acceptent des noms séparés par des virgules. `import.sh --manifest CHEMIN`
+choisit le fichier à lire; pour l’export, `--manifest` doit désigner
+`sava-manifest.json` dans le dossier du projet. `import.sh --check-firmware`
+ajoute un contrôle informatif. Consultez `./export.sh --help` et
+`./import.sh --help` pour les options complètes.
+
+Python 3.11 ou plus récent et Bash 5 sont requis; Sava n’a pas de dépendance
+Python externe. `git` et les outils de chaque écosystème sont facultatifs.
+L’installation d’un prérequis système est tentée uniquement si DNF5 et ses
+dépôts Fedora signés ont été vérifiés sans invite; elle peut être omise si
+`sudo -n` n’est pas disponible.
+
+## Manifeste et sécurité
+
+L’export collecte, assainit puis audite l’intégralité du manifeste avant sa
+publication atomique. Un état `PARTIAL` n’empêche pas la publication si l’audit
+global réussit; un audit de sécurité échoué ne remplace jamais le manifeste
+existant. L’import valide le fichier avant de traiter ses modules, crée un
+backup privé avant de remplacer un réglage existant et écrit
+`RESTORE_REPORT.md` avec les états de restauration.
+
+Sava ne parcourt pas le dossier personnel récursivement. Les chemins de texte
+sont des allowlists exactes; les chemins machine sont neutralisés par des
+jetons. Les rapports et messages n’affichent ni sortie brute des commandes, ni
+contenu des fichiers, ni valeurs sensibles.
+
+Les limites connues et les cas qui nécessitent une allowlist explicite sont
+décrits dans [Limites des modules](docs/MODULE_LIMITATIONS.md). La migration
+Fedora 44 vers Fedora 45 et Ultramarine 45 est détaillée dans
+[Migration F44 → F45](docs/MIGRATION_F44_F45.md).
+
+## Architecture et validation
+
+Le projet utilise Bash et Python standard. La politique de collecte se trouve
+dans `config/sync.toml`, les règles d’assainissement dans
+`config/sanitize-rules.toml`, et l’ordre des familles de configuration dans
+`scripts/lib/orchestrator.py`. Les bonnes pratiques et références sont
+documentées dans [`docs/BONNES_PRATIQUES.md`](docs/BONNES_PRATIQUES.md).
+
+Les tests unitaires synthétiques se lancent avec :
+
+```bash
+python3 -m unittest discover -s tests/unit -v
+```
+
+Ils utilisent des fichiers temporaires et faux runners; ils ne lancent pas
+d’export ou d’import sur les configurations personnelles de la machine.
