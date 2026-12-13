@@ -65,7 +65,38 @@ class OrchestratorCliTests(unittest.TestCase):
             self.assertEqual(blocked.returncode, 77)
             self.assertEqual(run.call_count, 1)
 
-    def test_install_script_uses_noninteractive_sudo_only(self) -> None:
+    def test_runtime_runner_uses_neutral_sava_cwd_and_strips_sensitive_environment(self) -> None:
+        sentinels = {
+            "GITHUB_TOKEN": "sava-test-github-secret",
+            "GH_TOKEN": "sava-test-gh-secret",
+            "NPM_TOKEN": "sava-test-npm-secret",
+            "NODE_AUTH_TOKEN": "sava-test-node-secret",
+            "NPM_CONFIG_USERCONFIG": "/private/fixture/.npmrc",
+            "npm_config_registry": "https://private-registry.example.invalid/",
+            "AWS_SECRET_ACCESS_KEY": "sava-test-aws-secret",
+            "GIT_ASKPASS": "/private/fixture/git-askpass",
+            "PIP_INDEX_URL": "https://fixture-user:fixture-password@example.invalid/simple",
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            fixture_home = Path(temp_dir) / "target-home"
+            fixture_home.mkdir()
+            with patch.dict(os.environ, sentinels, clear=False), patch(
+                "scripts.lib.runtime.subprocess.run"
+            ) as run:
+                run.return_value = subprocess.CompletedProcess(["npm", "--version"], 0, "10.0.0", "")
+                runner = make_command_runner(home=fixture_home, no_sudo=True)
+                result = runner(["npm", "--version"])
+
+            self.assertEqual(result.returncode, 0)
+            child_kwargs = run.call_args.kwargs
+            child_environment = child_kwargs["env"]
+            self.assertEqual(Path(child_kwargs["cwd"]).resolve(), PROJECT_ROOT.resolve())
+            self.assertEqual(Path(child_environment["HOME"]).resolve(), fixture_home.resolve())
+            for name, value in sentinels.items():
+                self.assertNotIn(name, child_environment)
+                self.assertNotIn(value, child_environment.values())
+
+    def test_install_fails_closed_when_python_runtime_is_missing(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             fake_bin = root / "bin"
@@ -100,9 +131,87 @@ class OrchestratorCliTests(unittest.TestCase):
             )
 
             self.assertEqual(result.returncode, 1)
-            self.assertEqual(trace.read_text(encoding="utf-8").splitlines(), ["-n -- true"])
+            self.assertFalse(trace.exists())
             self.assertFalse(dnf_trace.exists())
-            self.assertIn("non-interactive sudo is unavailable", result.stderr)
+            self.assertIn("Python 3.11+ is unavailable", result.stderr)
+            self.assertIn("DNF was not run", result.stderr)
+
+    def test_install_skips_dnf_transaction_and_key_import_when_repo_gate_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            dnf_trace = root / "dnf-calls.log"
+            sudo_trace = root / "sudo-calls.log"
+            rpm_trace = root / "rpm-calls.log"
+
+            (fake_bin / "id").write_text("#!/bin/sh\nprintf '1000\\n'\n", encoding="utf-8")
+            (fake_bin / "sudo").write_text(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SAVA_SUDO_TRACE\"\n"
+                "[ \"$1\" = '-n' ] || exit 3\nshift\n"
+                "[ \"$1\" = '--' ] && shift\n"
+                "[ \"$1\" = 'true' ] && exit 0\n"
+                "exec \"$@\"\n",
+                encoding="utf-8",
+            )
+            (fake_bin / "dnf5").write_text(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SAVA_DNF_TRACE\"\n"
+                "case \"$*\" in\n"
+                "  'repo list --enabled --json') printf '[{\\\"repo_id\\\":\\\"fedora\\\",\\\"enabled\\\":true}]\\n' ;;\n"
+                "  '--dump-repo-config=fedora') printf '======== \\\"fedora\\\" repository configuration\\n'"
+                "'enabled: true\\npkg_gpgcheck: true\\nbaseurl: https://download-ib01.fedoraproject.org/pub/fedora/linux/releases/45/Everything/x86_64/os/\\n'"
+                "'gpgkey: https://keys.example.invalid/RPM-GPG-KEY-fedora\\n' ;;\n"
+                "  *install*) printf 'transaction\\n' >> \"$SAVA_DNF_TRACE\" ;;\n"
+                "esac\nexit 0\n",
+                encoding="utf-8",
+            )
+            (fake_bin / "rpm").write_text(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SAVA_RPM_TRACE\"\n"
+                "[ \"$1\" = '--eval' ] && printf '45\\n'\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            (fake_bin / "rpmkeys").write_text(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SAVA_RPM_TRACE\"\nexit 0\n",
+                encoding="utf-8",
+            )
+            # Keep only fake commands on PATH: Python exists to run the gate,
+            # while Git is absent so install.sh would otherwise need DNF.
+            (fake_bin / "python3").symlink_to(sys.executable)
+            for path in fake_bin.iterdir():
+                if not path.is_symlink():
+                    path.chmod(0o700)
+
+            environment = {
+                "PATH": str(fake_bin),
+                "HOME": str(root / "fixture-home"),
+                "SAVA_NO_SUDO": "0",
+                "SAVA_DNF_TRACE": str(dnf_trace),
+                "SAVA_SUDO_TRACE": str(sudo_trace),
+                "SAVA_RPM_TRACE": str(rpm_trace),
+            }
+            result = subprocess.run(
+                [shutil.which("bash") or "/bin/bash", str(PROJECT_ROOT / "install.sh")],
+                env=environment,
+                cwd=PROJECT_ROOT,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("no verified Fedora repository set", result.stderr)
+            dnf_calls = dnf_trace.read_text(encoding="utf-8").splitlines()
+            self.assertTrue(any("repo list" in call and "--json" in call for call in dnf_calls))
+            self.assertTrue(any("--dump-repo-config=fedora" in call for call in dnf_calls))
+            self.assertFalse(any("install" in call.split() for call in dnf_calls))
+            self.assertFalse(any("-y" in call.split() for call in dnf_calls))
+            rpm_calls = rpm_trace.read_text(encoding="utf-8").splitlines() if rpm_trace.exists() else []
+            self.assertFalse(any("--import" in call.split() for call in rpm_calls))
+            sudo_calls = sudo_trace.read_text(encoding="utf-8").splitlines() if sudo_trace.exists() else []
+            self.assertTrue(all(call.startswith("-n") for call in sudo_calls))
 
     def test_entry_wrappers_run_install_first_and_forward_options(self) -> None:
         for operation in ("export", "import"):

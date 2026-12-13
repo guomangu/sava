@@ -271,33 +271,84 @@ class DotfilesModuleTests(unittest.TestCase):
 
 @unittest.skipIf(dnf is None, "Fedora modules are not integrated yet")
 class DnfModuleTests(unittest.TestCase):
-    def test_collection_uses_effective_repo_list_and_excludes_os_repositories(self) -> None:
-        class Runner:
-            def __init__(self, release: str) -> None:
-                self.release = release
-                self.calls: list[tuple[list[str], dict[str, object]]] = []
+    @staticmethod
+    def _repo_config(
+        repo_id: str,
+        key_path: Path,
+        *,
+        release: str,
+        baseurl: str | None = None,
+        gpgkey: str | None = None,
+        gpgcheck: str = "1",
+        enabled: str = "1",
+    ) -> str:
+        url = baseurl or f"https://download-ib01.fedoraproject.org/pub/fedora/linux/releases/{release}/Everything/x86_64/os/"
+        key = gpgkey or key_path.as_uri()
+        return (
+            f'======== "{repo_id}" repository configuration\n'
+            f"enabled: {enabled}\n"
+            f"pkg_gpgcheck: {gpgcheck}\n"
+            f"baseurl: {url}\n"
+            f"gpgkey: {key}\n"
+        )
 
-            def __call__(self, argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-                self.calls.append((list(argv), dict(kwargs)))
-                if argv[1] == "repoquery":
-                    # The same allowlisted identifiers may be present on F44 and F45.
-                    return subprocess.CompletedProcess(argv, 0, "vim-enhanced\nkernel-core\nfedora-release\n", "")
-                os_repos = (
-                    "[main]\n[option]=value\n[fedora]\n[updates]\n[fedora-cisco-openh264]\n"
-                    if self.release == "44"
-                    else "[main]\n[option]=value\n[fedora]\n[updates]\n[rawhide]\n"
-                )
-                return subprocess.CompletedProcess(
-                    argv,
-                    0,
-                    os_repos +
-                    "[rpmfusion-free]\n[copr:copr.fedorainfracloud.org:user:demo]\n",
-                    "",
-                )
+    class Runner:
+        def __init__(
+            self,
+            *,
+            release: str = "45",
+            key_path: Path | None = None,
+            configs: dict[str, str] | None = None,
+            repo_ids: list[str] | None = None,
+            available_packages: str = "vim-enhanced\n",
+        ) -> None:
+            self.release = release
+            self.key_path = key_path
+            self.configs = configs or {}
+            self.repo_ids = repo_ids or ["main", "fedora", "updates", "rpmfusion-free"]
+            self.available_packages = available_packages
+            self.calls: list[tuple[list[str], dict[str, object]]] = []
 
+        def __call__(self, argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            self.calls.append((list(argv), dict(kwargs)))
+            if argv[1:2] == ["repoquery"] and "--userinstalled" in argv:
+                return subprocess.CompletedProcess(argv, 0, "vim-enhanced\nkernel-core\nfedora-release\n", "")
+            if argv[1:4] == ["repo", "list", "--enabled"] and argv[-1:] == ["--json"]:
+                ids = self.repo_ids
+                data = json.dumps([{"repo_id": item, "enabled": True} for item in ids])
+                return subprocess.CompletedProcess(argv, 0, data, "")
+            if argv[1:3] == ["repo", "list"]:
+                table = "repo id repo name status\n" + "\n".join(f"{item} Repository enabled" for item in self.repo_ids) + "\n"
+                return subprocess.CompletedProcess(argv, 0, table, "")
+            if argv[1].startswith("--dump-repo-config="):
+                repo_id = argv[1].split("=", 1)[1]
+                config = self.configs.get(repo_id, "")
+                return subprocess.CompletedProcess(argv, 0 if config else 1, config, "")
+            if "--available" in argv:
+                return subprocess.CompletedProcess(argv, 0, self.available_packages, "")
+            if "install" in argv:
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            return subprocess.CompletedProcess(argv, 1, "", "")
+
+    def _trusted_context(self, runner: Runner, trusted_dir: Path, *, dry_run: bool = False) -> dict[str, object]:
+        return {
+            "dnf_command": "dnf5",
+            "run_command": runner,
+            "dry_run": dry_run,
+            "target_fedora_version": runner.release,
+            "arch": "x86_64",
+            "trusted_gpg_key_dirs": [trusted_dir],
+        }
+
+    def test_collection_uses_effective_repo_ids_without_repo_directory_assumptions(self) -> None:
         for release in ("44", "45"):
             with self.subTest(fedora_release=release):
-                runner = Runner(release)
+                runner = self.Runner(release=release, repo_ids=[
+                    "main",
+                    *(["fedora", "updates", "fedora-cisco-openh264"] if release == "44" else ["fedora", "updates", "rawhide"]),
+                    "rpmfusion-free",
+                    "copr:copr.fedorainfracloud.org:user:demo",
+                ])
                 payload, code, _detail = dnf.collect(
                     {"dnf_command": "dnf5", "source_fedora_version": release, "run_command": runner}
                 )
@@ -308,31 +359,105 @@ class DnfModuleTests(unittest.TestCase):
                     ["copr:copr.fedorainfracloud.org:user:demo", "rpmfusion-free"],
                 )
                 self.assertFalse(payload["repository_auto_enable"])
-                self.assertEqual(runner.calls[0][0], ["dnf5", "repoquery", "--userinstalled", "--qf", "%{name}"])
-                self.assertIn("--dump-repo-config", runner.calls[1][0])
-                self.assertFalse(any("/etc/yum.repos.d" in arg for call, _kwargs in runner.calls for arg in call))
+                commands = [call for call, _kwargs in runner.calls]
+                self.assertIn(["dnf5", "repo", "list", "--enabled", "--json"], commands)
+                self.assertFalse(any(any(argument.startswith("--dump-repo-config=") for argument in call) for call in commands))
+                self.assertFalse(any("/etc/yum.repos.d" in argument for call in commands for argument in call))
 
-    def test_apply_never_enables_unverified_repositories(self) -> None:
-        class Runner:
-            def __init__(self) -> None:
-                self.calls: list[tuple[list[str], dict[str, object]]] = []
+    def test_apply_limits_availability_and_install_to_verified_repositories(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            trusted_dir = Path(temp_dir) / "trusted-keys"
+            trusted_dir.mkdir()
+            key_path = trusted_dir / "RPM-GPG-KEY-fedora"
+            key_path.write_text("synthetic public key fixture", encoding="utf-8")
+            configs = {
+                repo_id: self._repo_config(repo_id, key_path, release="45")
+                for repo_id in ("fedora", "updates")
+            }
+            runner = self.Runner(release="45", key_path=key_path, configs=configs)
 
-            def __call__(self, argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-                self.calls.append((list(argv), dict(kwargs)))
-                return subprocess.CompletedProcess(argv, 0, "", "")
+            code, _detail = dnf.apply(
+                {"packages": ["vim-enhanced"], "third_party_repository_ids": [], "repository_auto_enable": False},
+                self._trusted_context(runner, trusted_dir),
+            )
 
-        runner = Runner()
-        code, detail = dnf.apply(
-            {"packages": ["vim-enhanced"], "third_party_repository_ids": ["rpmfusion-free"]},
-            {"run_command": runner, "dry_run": False, "dnf_command": "dnf5"},
+            self.assertEqual(code, 0)
+            repo_option = "--repo=fedora,updates"
+            availability = next(call for call, _kwargs in runner.calls if "--available" in call)
+            install = next(call for call, _kwargs in runner.calls if "install" in call)
+            self.assertEqual(availability[1], repo_option)
+            self.assertEqual(install[1], repo_option)
+            self.assertIn("--setopt=gpgcheck=True", install)
+            self.assertIn("--setopt=auto_import_local_keys=True", install)
+            self.assertTrue(next(kwargs["privileged"] for call, kwargs in runner.calls if "install" in call))
+            self.assertFalse(any("rpmfusion-free" in call for call, _kwargs in runner.calls))
+
+    def test_apply_dry_run_verifies_repositories_without_package_commands(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            trusted_dir = Path(temp_dir) / "trusted-keys"
+            trusted_dir.mkdir()
+            key_path = trusted_dir / "RPM-GPG-KEY-fedora"
+            key_path.write_text("synthetic public key fixture", encoding="utf-8")
+            configs = {"fedora": self._repo_config("fedora", key_path, release="45")}
+            runner = self.Runner(release="45", key_path=key_path, configs=configs, repo_ids=["fedora"])
+
+            code, detail = dnf.apply(
+                {"packages": ["vim-enhanced"], "third_party_repository_ids": [], "repository_auto_enable": False},
+                self._trusted_context(runner, trusted_dir, dry_run=True),
+            )
+
+            self.assertEqual(code, 0)
+            self.assertIn("verified Fedora repositories", detail)
+            self.assertTrue(any(argument.startswith("--dump-repo-config=fedora") for call, _kwargs in runner.calls for argument in call))
+            self.assertFalse(any("repoquery" in call or "install" in call for call, _kwargs in runner.calls))
+
+    def test_unverified_repo_or_remote_gpg_key_returns_partial_without_install(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            trusted_dir = Path(temp_dir) / "trusted-keys"
+            trusted_dir.mkdir()
+            key_path = trusted_dir / "RPM-GPG-KEY-fedora"
+            key_path.write_text("synthetic public key fixture", encoding="utf-8")
+            untrusted_configs = {
+                "fedora": self._repo_config(
+                    "fedora",
+                    key_path,
+                    release="45",
+                    gpgkey="https://keys.example.invalid/RPM-GPG-KEY-fedora",
+                )
+            }
+            scenarios = (
+                ("unknown repository id", ["rpmfusion-free"], {}),
+                ("remote gpg key", ["fedora"], untrusted_configs),
+                (
+                    "untrusted repository URL",
+                    ["fedora"],
+                    {"fedora": self._repo_config("fedora", key_path, release="45", baseurl="https://packages.example.invalid/repo/")},
+                ),
+            )
+            for label, repo_ids, configs in scenarios:
+                with self.subTest(label=label):
+                    runner = self.Runner(release="45", key_path=key_path, configs=configs, repo_ids=repo_ids)
+                    code, _detail = dnf.apply(
+                        {"packages": ["vim-enhanced"], "third_party_repository_ids": [], "repository_auto_enable": False},
+                        self._trusted_context(runner, trusted_dir),
+                    )
+                    self.assertEqual(code, 20)
+                    self.assertFalse(any("install" in call for call, _kwargs in runner.calls))
+                    self.assertFalse(any("--available" in call for call, _kwargs in runner.calls))
+
+    def test_invalid_package_name_fails_closed_before_commands(self) -> None:
+        calls: list[list[str]] = []
+
+        def runner(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            calls.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        code, _detail = dnf.apply(
+            {"packages": ["vim-enhanced", "bad;touch /tmp/sava-test"], "third_party_repository_ids": []},
+            {"dnf_command": "dnf5", "run_command": runner, "trusted_gpg_key_dirs": []},
         )
-        self.assertEqual(code, 20)
-        self.assertIn("unverified repositories", detail)
-        self.assertEqual(len(runner.calls), 1)
-        self.assertEqual(runner.calls[0][0][:2], ["dnf5", "install"])
-        self.assertTrue(runner.calls[0][1]["privileged"])
-        self.assertNotIn("copr", repr(runner.calls).casefold())
-        self.assertNotIn("config-manager", repr(runner.calls).casefold())
+        self.assertEqual(code, 1)
+        self.assertEqual(calls, [])
 
 
 @unittest.skipIf(flatpak is None, "Fedora modules are not integrated yet")
