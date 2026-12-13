@@ -274,12 +274,16 @@ def collect_allowed_files(
     rules_path: str | os.PathLike[str] | None = None,
     sync_path: str | os.PathLike[str] | None = None,
     on_skip: Callable[[str, str], None] | None = None,
+    source_username: str | None = None,
+    source_hostname: str | None = None,
 ) -> list[dict[str, Any]]:
     """Read and sanitize only explicitly allowlisted, regular UTF-8 files.
 
     Missing files are normal and ignored. Denylisted, oversized, binary,
     symlinked, or unsafe-content files are skipped independently. `on_skip`
-    receives only a HOME-relative path and a non-sensitive reason code.
+    receives only a HOME-relative path and a non-sensitive reason code. Source
+    identity arguments are transient inputs to sanitation/audit and are never
+    included in returned entries or skip messages.
     """
 
     root = _home_root(home)
@@ -308,14 +312,26 @@ def collect_allowed_files(
             continue
         try:
             raw_text = data.decode("utf-8", errors="strict")
-            clean_text = sanitize_text(raw_text, home=root, rules=rules, format_hint=relative)
+            clean_text = sanitize_text(
+                raw_text,
+                home=root,
+                rules=rules,
+                format_hint=relative,
+                source_username=source_username,
+                source_hostname=source_hostname,
+            )
         except (UnicodeError, SanitizationError):
             _warn_skip(on_skip, relative, "content_audit")
             continue
         if raw_text.strip() and not clean_text.strip():
             _warn_skip(on_skip, relative, "content_audit")
             continue
-        if audit_value(clean_text, rules=rules):
+        if audit_value(
+            clean_text,
+            rules=rules,
+            source_username=source_username,
+            source_hostname=source_hostname,
+        ):
             _warn_skip(on_skip, relative, "content_audit")
             continue
         entries.append(
