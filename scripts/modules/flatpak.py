@@ -185,8 +185,8 @@ def collect(context: Mapping[str, Any]) -> tuple[dict[str, Any], int, str]:
     payload = {
         "remotes": remotes,
         "apps": apps,
-        # Override files can contain absolute machine paths and broad access
-        # grants. This J2 collector deliberately does not read them.
+        # Overrides can contain absolute host paths and broaden sandbox access.
+        # Sava deliberately does not collect or restore them.
         "permission_overrides": [],
     }
     if not any_available:
