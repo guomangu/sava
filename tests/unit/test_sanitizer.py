@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import io
 import sys
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -159,6 +161,184 @@ class SanitizerTests(unittest.TestCase):
         self.assertEqual(rendered, canonical_json(second))
         self.assertTrue(rendered.endswith("\n"))
         self.assertLess(rendered.index('"arch"'), rendered.index('"fedora_release"'))
+
+    def test_manifest_dotfiles_fail_closed_when_allowlist_is_missing_or_empty(self) -> None:
+        manifest = {
+            "schema_version": 1,
+            "source": {"os_family": "Fedora", "fedora_release": "44", "arch": "x86_64"},
+            "modules": {},
+            "dotfiles": [{"path": "unlisted.conf", "content": "safe = true\n"}],
+        }
+        sync_policies = [{}, {"dotfiles": {"allow": []}}]
+
+        for sync_policy in sync_policies:
+            with self.subTest(sync_policy=sync_policy):
+                findings = audit_manifest(manifest, self.rules, sync_rules=sync_policy)
+                self.assertIn("dotfile_not_allowlisted", {finding.rule for finding in findings})
+                self.assertNotIn("unlisted.conf", repr(findings))
+
+    def test_source_identity_parameters_normalize_only_delimited_occurrences(self) -> None:
+        source_text = (
+            "owner=alice\n"
+            "machine=workstation\n"
+            "collision=malice workstation2\n"
+            "prefix=prealice workstation2-client\n"
+        )
+
+        normalized_text = sanitize_text(
+            source_text,
+            rules=self.rules,
+            source_username="alice",
+            source_hostname="workstation",
+        )
+        self.assertIn("owner={{USER}}", normalized_text)
+        self.assertIn("machine={{HOSTNAME}}", normalized_text)
+        self.assertIn("collision=malice workstation2", normalized_text)
+        self.assertIn("prefix=prealice workstation2-client", normalized_text)
+
+        normalized_value = sanitize_value(
+            {
+                "owner_label": "alice",
+                "machine_label": "workstation",
+                "collision": "malice workstation2",
+            },
+            rules=self.rules,
+            source_username="alice",
+            source_hostname="workstation",
+        )
+        self.assertEqual("{{USER}}", normalized_value["owner_label"])
+        self.assertEqual("{{HOSTNAME}}", normalized_value["machine_label"])
+        self.assertEqual("malice workstation2", normalized_value["collision"])
+
+        findings = audit_value(
+            normalized_text,
+            rules=self.rules,
+            source_username="alice",
+            source_hostname="workstation",
+        )
+        self.assertEqual([], findings)
+
+    def test_audits_report_residual_identity_without_disclosing_it(self) -> None:
+        raw = "owner=alice\nmachine=workstation\n"
+        captured_output = io.StringIO()
+        with redirect_stdout(captured_output), redirect_stderr(captured_output):
+            findings = audit_value(
+                raw,
+                rules=self.rules,
+                source_username="alice",
+                source_hostname="workstation",
+            )
+        finding_rules = {finding.rule for finding in findings}
+        self.assertIn("source_username", finding_rules)
+        self.assertIn("source_hostname", finding_rules)
+        self.assertNotIn("alice", repr(findings))
+        self.assertNotIn("workstation", repr(findings))
+
+        manifest = {
+            "schema_version": 1,
+            "source": {"os_family": "Fedora", "fedora_release": "44", "arch": "x86_64"},
+            "modules": {"desktop": {"owner": "alice", "host_label": "workstation"}},
+            "dotfiles": [
+                {"path": ".config/starship.toml", "content": raw, "mode": 0o600}
+            ],
+        }
+        with redirect_stdout(captured_output), redirect_stderr(captured_output):
+            manifest_findings = audit_manifest(
+                manifest,
+                self.rules,
+                source_username="alice",
+                source_hostname="workstation",
+            )
+        self.assertTrue(manifest_findings)
+        self.assertNotIn("alice", repr(manifest_findings))
+        self.assertNotIn("workstation", repr(manifest_findings))
+        self.assertEqual("", captured_output.getvalue())
+
+    def test_identity_arguments_never_appear_in_validation_errors(self) -> None:
+        with self.assertRaises(TypeError) as text_error:
+            sanitize_text(
+                None,
+                rules=self.rules,
+                source_username="alice",
+                source_hostname="workstation",
+            )
+        self.assertNotIn("alice", str(text_error.exception))
+        self.assertNotIn("workstation", str(text_error.exception))
+
+        with self.assertRaises(SanitizationError) as value_error:
+            sanitize_value(
+                object(),
+                rules=self.rules,
+                source_username="alice",
+                source_hostname="workstation",
+            )
+        self.assertNotIn("alice", str(value_error.exception))
+        self.assertNotIn("workstation", str(value_error.exception))
+
+    def test_email_is_blocked_and_raw_audit_reports_generic_rules_only(self) -> None:
+        raw_email = "alice@example.invalid"
+        with self.assertRaises(SanitizationError) as text_error:
+            sanitize_text(
+                f"contact={raw_email}\n",
+                rules=self.rules,
+                source_username="alice",
+                source_hostname="workstation",
+            )
+        self.assertNotIn(raw_email, str(text_error.exception))
+        self.assertNotIn("alice", str(text_error.exception))
+
+        with self.assertRaises(SanitizationError) as value_error:
+            sanitize_value(
+                {"contact": raw_email},
+                rules=self.rules,
+                source_username="alice",
+                source_hostname="workstation",
+            )
+        self.assertNotIn(raw_email, str(value_error.exception))
+        self.assertNotIn("alice", str(value_error.exception))
+
+        findings = audit_value(
+            f"contact={raw_email}",
+            rules=self.rules,
+            source_username="alice",
+            source_hostname="workstation",
+        )
+        finding_rules = {finding.rule for finding in findings}
+        self.assertIn("personal_email", finding_rules)
+        self.assertIn("source_username", finding_rules)
+        self.assertNotIn(raw_email, repr(findings))
+        self.assertNotIn("alice", repr(findings))
+
+    def test_identity_used_as_json_keys_is_redacted_from_finding_locations(self) -> None:
+        value_findings = audit_value(
+            {"alice": "synthetic value", "workstation": "synthetic value"},
+            rules=self.rules,
+            source_username="alice",
+            source_hostname="workstation",
+        )
+        self.assertTrue(value_findings)
+        self.assertNotIn("alice", repr(value_findings))
+        self.assertNotIn("workstation", repr(value_findings))
+        self.assertIn("[key]", repr(value_findings))
+
+        manifest = {
+            "schema_version": 1,
+            "source": {"os_family": "Fedora", "fedora_release": "44", "arch": "x86_64"},
+            "modules": {},
+            "dotfiles": [],
+            "alice": "synthetic value",
+            "workstation": "synthetic value",
+        }
+        manifest_findings = audit_manifest(
+            manifest,
+            self.rules,
+            source_username="alice",
+            source_hostname="workstation",
+        )
+        self.assertTrue(manifest_findings)
+        self.assertNotIn("alice", repr(manifest_findings))
+        self.assertNotIn("workstation", repr(manifest_findings))
+        self.assertIn("[key]", repr(manifest_findings))
 
 
 if __name__ == "__main__":
