@@ -1,0 +1,34 @@
+# Sava — export et import déclaratifs d’un poste Fedora
+
+## Objectif
+
+Sava est un dossier autonome à copier ou synchroniser entre ordinateurs Fedora. Il exporte la configuration système et utilisateur utile sous la forme d’un fichier déclaratif portable, puis réapplique ce même fichier sur une autre machine. Le dossier contient les scripts, les règles de collecte et d’assainissement, les tests et la documentation nécessaires; l’exécution ne dépend pas du dépôt portable qui a servi à son développement.
+
+L’artefact de transfert est un seul fichier JSON, `sava-manifest.json`, avec un schéma versionné et des données triées de façon déterministe. Il décrit les logiciels et réglages exportables et contient les textes de configuration autorisés. Il ne contient pas les scripts du projet ni de copies de données personnelles.
+
+## Entrées de commande
+
+- `export.sh` lance `install.sh` en premier, puis collecte les logiciels et réglages autorisés et écrit atomiquement `sava-manifest.json` dans le dossier autonome.
+- `import.sh` lance `install.sh` en premier, valide le manifeste, puis applique sa configuration sur la machine cible.
+- `install.sh` est idempotent et Fedora-native. Il vérifie ou installe les seuls prérequis nécessaires à Sava, sans dépendance Python externe. Les modules d’écosystèmes absents restent facultatifs et signalent leur état; l’installation ne doit pas télécharger les modèles Ollama ni les applications déclarées dans le manifeste.
+- Les deux points d’entrée transmettent leurs options à l’opération correspondante. Un mode dry-run ne modifie ni le système, ni le manifeste, ni le dépôt.
+
+## Portabilité et sécurité
+
+- Cible principale : Fedora 44 et Fedora 45+, y compris une migration d’une version à l’autre. Le poste de développement observé est Ultramarine Linux 44, édition GNOME, architecture x86_64.
+- Collecter largement les gestionnaires de paquets, applications, extensions, réglages GNOME, associations MIME, dotfiles explicitement autorisés, outils de développement et réglages système utilisateur lorsque les commandes concernées sont présentes.
+- N’exporter ni données applicatives ni contenus personnels : vidéos, musique, photos, documents, caches, profils de navigateur, historique, modèles Ollama, images/volumes de conteneurs et dépôts Git eux-mêmes.
+- Ne jamais exporter ou déployer comptes, identités utilisateur, mots de passe, cookies, trousseaux, clés privées, jetons, secrets ou chemins propres à la machine source. Les chemins personnels sont représentés par des jetons portables.
+- Passer chaque valeur textuelle exportée par l’assainisseur puis auditer le fichier déclaratif complet avant de le remplacer. Une alerte de secret ou d’identité bloque l’export.
+- Avant toute écriture sur la cible, préserver la configuration existante sous `~/.local/state/sava/backups/<timestamp>/`. Importer de façon idempotente et continuer après les éléments incompatibles, avec un rapport des écarts.
+
+## Référence détaillée
+
+`sp_cification_technique_fedora_declarative_sync_100_natif.md` définit la couverture fonctionnelle des 14 familles (DNF, Flatpak, GNOME, dotfiles, langages, IDE, conteneurs, outils CLI et extras). Les décisions de ce cahier des charges prévalent en cas de divergence : les points d’entrée s’appellent `export.sh` et `import.sh`, tous deux démarrent par `install.sh`, et l’état portable final est regroupé dans `sava-manifest.json`.
+
+## Validation
+
+- L’export sur une source inchangée est déterministe et ne lit pas les chemins interdits.
+- Les tests prouvent la détection et le blocage des secrets, l’abstraction des chemins, l’écriture atomique, le backup avant import, le rendu des jetons, la tolérance aux éléments indisponibles et la pureté du dry-run.
+- L’import sur une cible de test n’écrase aucune configuration sans backup.
+- La suite E2E vise Fedora 44 source vers Fedora 45 cible lorsque Podman est disponible; l’absence de Podman est indiquée clairement et ne fait pas passer le test pour exécuté.
