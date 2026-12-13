@@ -115,6 +115,7 @@ def _filter_dconf(text: str, context: Mapping[str, Any]) -> tuple[str, int, int]
     source_hostname = context.get("source_hostname") if isinstance(context.get("source_hostname"), str) else None
     output: dict[str, dict[str, str]] = {}
     active_section: str | None = None
+    section_scope = "invalid"
     rejected = 0
     total = 0
     for raw_line in text.splitlines():
@@ -124,11 +125,24 @@ def _filter_dconf(text: str, context: Mapping[str, Any]) -> tuple[str, int, int]
         if line.startswith("[") and line.endswith("]"):
             section = line[1:-1]
             path = _section_path(section)
-            active_section = section if path and any(path.startswith(prefix) for prefix in prefixes) else None
-            if active_section is not None:
+            if path is None:
+                active_section = None
+                section_scope = "invalid"
+                rejected += 1
+            elif any(path.startswith(prefix) for prefix in prefixes):
+                active_section = section
+                section_scope = "in_scope"
                 output.setdefault(active_section, {})
+            else:
+                # dconf dump returns the full GNOME tree. Valid values outside
+                # the configured prefixes are intentionally not collected and
+                # must not turn a safe, allowlisted export into PARTIAL.
+                active_section = None
+                section_scope = "out_of_scope"
             continue
-        if active_section is None or "=" not in line:
+        if section_scope == "out_of_scope":
+            continue
+        if section_scope != "in_scope" or active_section is None or "=" not in line:
             rejected += 1
             continue
         key, value = line.split("=", 1)

@@ -84,10 +84,15 @@ def collect(context: Mapping[str, Any]) -> tuple[dict[str, Any], int, str]:
         return {"shell": _shell_name(context), "dotfiles": []}, 1, "Collecte des préférences indisponible."
 
     payload = {"shell": _shell_name(context), "dotfiles": entries}
-    if skipped:
-        detail = f"{len(entries)} fichier(s) collecté(s); {len(skipped)} ignoré(s) par la politique de sécurité."
+    nonportable = sum(reason == "empty_after_policy" for _path, reason in skipped)
+    rejected = len(skipped) - nonportable
+    if rejected:
+        detail = f"{len(entries)} fichier(s) collecté(s); {rejected} fichier(s) refusé(s) par les contrôles de sécurité."
         return payload, 20, detail
-    return payload, 0, f"{len(entries)} fichier(s) de configuration autorisé(s) collecté(s)."
+    detail = f"{len(entries)} fichier(s) de configuration autorisé(s) collecté(s)."
+    if nonportable:
+        detail += f" {nonportable} fichier(s) sans réglage portable après normalisation omis; aucun contenu brut conservé."
+    return payload, 0, detail
 
 
 def _identity(context: Mapping[str, Any], key: str) -> str | None:
