@@ -11,10 +11,9 @@ from __future__ import annotations
 import errno
 import fnmatch
 import os
-import shutil
+import secrets
 import socket
 import stat
-import tempfile
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping, Sequence
@@ -397,51 +396,6 @@ def collect_allowed_files(
     return sorted(entries, key=lambda entry: entry["path"])
 
 
-def _safe_directory(path: Path, home: Path, *, create: bool) -> None:
-    if not _is_below(path, home):
-        raise DotfileEngineError("target path escapes the home directory")
-    relative = path.relative_to(home)
-    current = home
-    for component in relative.parts:
-        current = current / component
-        try:
-            metadata = current.lstat()
-        except FileNotFoundError:
-            if not create:
-                return
-            try:
-                current.mkdir(mode=0o700)
-            except FileExistsError:
-                pass
-            metadata = current.lstat()
-        except OSError as exc:
-            raise DotfileEngineError("target directory could not be inspected") from exc
-        if stat.S_ISLNK(metadata.st_mode):
-            raise DotfileEngineError("target path contains a symlink")
-        if not stat.S_ISDIR(metadata.st_mode):
-            raise DotfileEngineError("target parent is not a directory")
-
-
-def _validate_target(home: Path, relative: str, *, create: bool) -> Path:
-    parts = PurePosixPath(relative).parts
-    target = home.joinpath(*parts)
-    if not _is_below(target, home):
-        raise DotfileEngineError("target path escapes the home directory")
-    parent = target.parent
-    _safe_directory(parent, home, create=create)
-    try:
-        metadata = target.lstat()
-    except FileNotFoundError:
-        return target
-    except OSError as exc:
-        raise DotfileEngineError("target file could not be inspected") from exc
-    if stat.S_ISLNK(metadata.st_mode):
-        raise DotfileEngineError("target file is a symlink")
-    if not stat.S_ISREG(metadata.st_mode):
-        raise DotfileEngineError("target is not a regular file")
-    return target
-
-
 def _backup_root(home: Path, configured: str | os.PathLike[str] | None, sync: Mapping[str, Any]) -> Path:
     if configured is not None:
         raw_path = Path(configured).expanduser()
@@ -499,51 +453,88 @@ def _read_target_fedora_version() -> str | None:
     return None
 
 
-def _backup_file(source: Path, destination: Path) -> None:
-    # The backup is intentionally private: existing target files can contain
-    # local credentials which must never enter the portable manifest.
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-    source_fd: int | None = None
-    dest_fd: int | None = None
-    created_destination = False
+def _require_safe_dirfd_support() -> None:
+    """Fail closed unless the POSIX operations used below support dir_fd."""
+
+    required_flags = ("O_NOFOLLOW", "O_DIRECTORY", "O_NONBLOCK")
+    if any(not hasattr(os, flag) for flag in required_flags):
+        raise DotfileEngineError("safe no-follow filesystem access is unavailable")
+    # CPython exposes renameat support through os.replace's dir_fd parameters;
+    # os.rename is the registered capability probe for that POSIX operation.
+    required_functions = (os.open, os.mkdir, os.stat, os.unlink, os.rename)
+    if any(function not in os.supports_dir_fd for function in required_functions):
+        raise DotfileEngineError("safe directory-relative filesystem access is unavailable")
+    if os.stat not in os.supports_follow_symlinks:
+        raise DotfileEngineError("safe no-follow filesystem inspection is unavailable")
+
+
+def _directory_flags() -> int:
+    return os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+
+
+def _open_home_directory_fd(home: Path) -> int:
+    """Walk HOME from `/`, refusing symlinks in every resolved path component."""
+
+    _require_safe_dirfd_support()
+    descriptor = os.open("/", _directory_flags())
     try:
-        source_fd = os.open(source, flags)
-        metadata = os.fstat(source_fd)
-        if not stat.S_ISREG(metadata.st_mode):
-            os.close(source_fd)
-            source_fd = None
-            raise DotfileEngineError("target file changed during backup")
-        dest_fd = os.open(
-            destination,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0),
-            0o600,
-        )
-        created_destination = True
-        with os.fdopen(source_fd, "rb", closefd=True) as src:
-            source_fd = None
-            with os.fdopen(dest_fd, "wb", closefd=True) as dst:
-                dest_fd = None
-                shutil.copyfileobj(src, dst, length=1024 * 1024)
-                dst.flush()
-                os.fsync(dst.fileno())
-    except FileExistsError as exc:
-        raise DotfileEngineError("backup destination already exists") from exc
-    except OSError as exc:
-        if created_destination:
-            destination.unlink(missing_ok=True)
-        raise DotfileEngineError("existing target could not be backed up safely") from exc
-    finally:
-        if source_fd is not None:
-            os.close(source_fd)
-        if dest_fd is not None:
-            os.close(dest_fd)
+        for component in home.parts[1:]:
+            next_descriptor = os.open(component, _directory_flags(), dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = next_descriptor
+        return descriptor
+    except BaseException:
+        os.close(descriptor)
+        raise
 
 
-def _read_existing_secure(target: Path, *, max_bytes: int) -> bytes:
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+def _open_parent_directory(
+    root_fd: int,
+    components: Sequence[str],
+    *,
+    create: bool,
+) -> int | None:
+    """Open a HOME-relative directory path; optionally create missing parts."""
+
+    descriptor = os.dup(root_fd)
+    try:
+        for component in components:
+            try:
+                next_descriptor = os.open(component, _directory_flags(), dir_fd=descriptor)
+            except FileNotFoundError:
+                if not create:
+                    os.close(descriptor)
+                    return None
+                try:
+                    os.mkdir(component, 0o700, dir_fd=descriptor)
+                except FileExistsError:
+                    pass
+                next_descriptor = os.open(component, _directory_flags(), dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = next_descriptor
+        return descriptor
+    except BaseException:
+        os.close(descriptor)
+        raise
+
+
+def _target_exists_at(parent_fd: int, name: str) -> bool:
+    try:
+        metadata = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    if stat.S_ISLNK(metadata.st_mode):
+        raise DotfileEngineError("target path contains a symlink")
+    if not stat.S_ISREG(metadata.st_mode):
+        raise DotfileEngineError("target is not a regular file")
+    return True
+
+
+def _read_existing_secure_at(parent_fd: int, name: str, *, max_bytes: int) -> bytes:
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
     descriptor: int | None = None
     try:
-        descriptor = os.open(target, flags)
+        descriptor = os.open(name, flags, dir_fd=parent_fd)
         metadata = os.fstat(descriptor)
         if not stat.S_ISREG(metadata.st_mode):
             raise DotfileEngineError("existing target is not a regular file")
@@ -564,24 +555,106 @@ def _read_existing_secure(target: Path, *, max_bytes: int) -> bytes:
             os.close(descriptor)
 
 
-def _atomic_write(target: Path, content: bytes, mode: int) -> None:
+def _copy_existing_to_backup_at(
+    source_parent_fd: int,
+    source_name: str,
+    backup_parent_fd: int,
+    backup_name: str,
+    *,
+    max_bytes: int,
+) -> None:
+    """Copy a regular file between pinned directories, without following links."""
+
+    source_fd: int | None = None
+    backup_fd: int | None = None
+    created_backup = False
+    try:
+        source_fd = os.open(
+            source_name,
+            os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+            dir_fd=source_parent_fd,
+        )
+        metadata = os.fstat(source_fd)
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > max_bytes:
+            raise DotfileEngineError("existing target changed during backup")
+        backup_fd = os.open(
+            backup_name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0),
+            0o600,
+            dir_fd=backup_parent_fd,
+        )
+        created_backup = True
+        with os.fdopen(source_fd, "rb", closefd=True) as source:
+            source_fd = None
+            with os.fdopen(backup_fd, "wb", closefd=True) as backup:
+                backup_fd = None
+                total = 0
+                while True:
+                    chunk = source.read(min(1024 * 1024, max_bytes + 1 - total))
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise DotfileEngineError("existing target exceeds the configured size limit")
+                    backup.write(chunk)
+                backup.flush()
+                os.fsync(backup.fileno())
+        os.fsync(backup_parent_fd)
+    except FileExistsError as exc:
+        raise DotfileEngineError("backup destination already exists") from exc
+    except OSError as exc:
+        if created_backup:
+            try:
+                os.unlink(backup_name, dir_fd=backup_parent_fd)
+            except OSError:
+                pass
+        if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
+            raise DotfileEngineError("existing target changed during backup") from exc
+        raise DotfileEngineError("existing target could not be backed up safely") from exc
+    except DotfileEngineError:
+        if created_backup:
+            try:
+                os.unlink(backup_name, dir_fd=backup_parent_fd)
+            except OSError:
+                pass
+        raise
+    finally:
+        if source_fd is not None:
+            os.close(source_fd)
+        if backup_fd is not None:
+            os.close(backup_fd)
+
+
+def _atomic_write_at(parent_fd: int, name: str, content: bytes, mode: int) -> None:
+    """Atomically replace a basename relative to an already-open directory."""
+
     descriptor: int | None = None
     temporary: str | None = None
     try:
-        descriptor, temporary = tempfile.mkstemp(prefix=".sava-", dir=target.parent)
+        for _attempt in range(16):
+            candidate = f".sava-{secrets.token_hex(12)}"
+            try:
+                descriptor = os.open(
+                    candidate,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0),
+                    0o600,
+                    dir_fd=parent_fd,
+                )
+                temporary = candidate
+                break
+            except FileExistsError:
+                continue
+        if descriptor is None or temporary is None:
+            raise DotfileEngineError("target file could not be staged safely")
         os.fchmod(descriptor, mode)
         with os.fdopen(descriptor, "wb", closefd=True) as stream:
             descriptor = None
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, target)
+        os.replace(temporary, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
         temporary = None
-        directory_fd = os.open(target.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
+        os.fsync(parent_fd)
     except OSError as exc:
         raise DotfileEngineError("target file could not be written atomically") from exc
     finally:
@@ -589,9 +662,20 @@ def _atomic_write(target: Path, content: bytes, mode: int) -> None:
             os.close(descriptor)
         if temporary is not None:
             try:
-                os.unlink(temporary)
+                os.unlink(temporary, dir_fd=parent_fd)
             except FileNotFoundError:
                 pass
+
+
+def _create_backup_run_directory(parent_fd: int, timestamp: str) -> int:
+    for attempt in range(16):
+        name = timestamp if attempt == 0 else f"{timestamp}-{secrets.token_hex(4)}"
+        try:
+            os.mkdir(name, 0o700, dir_fd=parent_fd)
+        except FileExistsError:
+            continue
+        return os.open(name, _directory_flags(), dir_fd=parent_fd)
+    raise DotfileEngineError("backup directory could not be created safely")
 
 
 def apply_files(
@@ -694,53 +778,117 @@ def apply_files(
             raise DotfileEngineError("manifest contains an unsafe file mode")
         validated.append((relative, payload, raw_mode))
 
-    # Check every destination before making the first change. Existing links or
-    # non-files cause a fail-closed result with no partial application.
-    targets: list[tuple[str, Path, bytes, int, bool]] = []
-    for relative, payload, mode in sorted(validated):
-        target = _validate_target(root, relative, create=False)
-        exists = target.exists()
-        targets.append((relative, target, payload, mode, exists))
+    # Open HOME once and keep directory descriptors pinned from validation
+    # through backup and replacement. A path component swapped for a symlink
+    # after this point cannot redirect the relative operations below.
+    try:
+        home_fd = _open_home_directory_fd(root)
+    except (OSError, NotImplementedError) as exc:
+        raise DotfileEngineError("home directory could not be opened safely") from exc
 
-    if dry_run:
-        planned = [
-            {
-                "path": relative,
-                "status": "WOULD_REPLACE" if exists else "WOULD_CREATE",
-            }
-            for relative, _target, _payload, _mode, exists in targets
-        ]
-        if rejected_mise:
-            planned.insert(0, {"status": "FAILED", "reason": "unsafe_mise_config"})
-        return planned
+    targets: list[tuple[str, bytes, int, tuple[str, ...], str, int | None, bool]] = []
+    backup_base_fd: int | None = None
+    backup_run_fd: int | None = None
+    try:
+        # Check every destination before the first write. Keep each existing
+        # parent fd open so the later operations use the checked directory.
+        for relative, payload, mode in sorted(validated):
+            parts = PurePosixPath(relative).parts
+            parent_fd: int | None = None
+            try:
+                parent_fd = _open_parent_directory(home_fd, parts[:-1], create=False)
+                exists = _target_exists_at(parent_fd, parts[-1]) if parent_fd is not None else False
+            except (OSError, NotImplementedError) as exc:
+                if parent_fd is not None:
+                    os.close(parent_fd)
+                raise DotfileEngineError("target path could not be inspected safely") from exc
+            except BaseException:
+                if parent_fd is not None:
+                    os.close(parent_fd)
+                raise
+            targets.append((relative, payload, mode, parts[:-1], parts[-1], parent_fd, exists))
 
-    backup_base = _backup_root(root, backup_root, sync)
-    timestamp = datetime.now().astimezone().strftime("%Y%m%dT%H%M%S.%f%z")
-    backup_dir = backup_base / timestamp
-    results: list[dict[str, Any]] = (
-        [{"status": "FAILED", "reason": "unsafe_mise_config"}] if rejected_mise else []
-    )
-    for relative, target, payload, mode, existed in targets:
-        try:
-            _validate_target(root, relative, create=True)
-            if existed:
-                current = _read_existing_secure(target, max_bytes=max_bytes)
-                if current == payload:
-                    results.append({"path": relative, "status": "UNCHANGED"})
-                    continue
-                backup_target = backup_dir / relative
-                _safe_directory(backup_target.parent, root, create=True)
-                _backup_file(target, backup_target)
-                _atomic_write(target, payload, mode)
-                results.append({"path": relative, "status": "APPLIED", "backup": True})
-            else:
-                _atomic_write(target, payload, mode)
-                results.append({"path": relative, "status": "APPLIED"})
-        except DotfileEngineError:
-            results.append({"path": relative, "status": "FAILED", "reason": "safe_write_failed"})
-        except OSError:
-            results.append({"path": relative, "status": "FAILED", "reason": "safe_write_failed"})
-    return results
+        if dry_run:
+            planned = [
+                {
+                    "path": relative,
+                    "status": "WOULD_REPLACE" if exists else "WOULD_CREATE",
+                }
+                for relative, _payload, _mode, _components, _name, _fd, exists in targets
+            ]
+            if rejected_mise:
+                planned.insert(0, {"status": "FAILED", "reason": "unsafe_mise_config"})
+            return planned
+
+        backup_base = _backup_root(root, backup_root, sync)
+        backup_parts = backup_base.relative_to(root).parts
+        timestamp = datetime.now().astimezone().strftime("%Y%m%dT%H%M%S.%f%z")
+        results: list[dict[str, Any]] = (
+            [{"status": "FAILED", "reason": "unsafe_mise_config"}] if rejected_mise else []
+        )
+        for relative, payload, mode, parent_components, name, checked_parent_fd, _was_present in targets:
+            parent_fd = checked_parent_fd
+            owned_parent_fd = False
+            try:
+                if parent_fd is None:
+                    parent_fd = _open_parent_directory(home_fd, parent_components, create=True)
+                    owned_parent_fd = parent_fd is not None
+                if parent_fd is None:
+                    raise DotfileEngineError("target parent could not be opened safely")
+
+                # Recheck the basename through the pinned parent. A newly
+                # appeared regular file gets a backup before it is replaced.
+                exists_now = _target_exists_at(parent_fd, name)
+                if exists_now:
+                    current = _read_existing_secure_at(parent_fd, name, max_bytes=max_bytes)
+                    if current == payload:
+                        results.append({"path": relative, "status": "UNCHANGED"})
+                        continue
+
+                    if backup_base_fd is None:
+                        backup_base_fd = _open_parent_directory(home_fd, backup_parts, create=True)
+                        if backup_base_fd is None:
+                            raise DotfileEngineError("backup directory could not be opened safely")
+                        backup_run_fd = _create_backup_run_directory(backup_base_fd, timestamp)
+                    if backup_run_fd is None:
+                        raise DotfileEngineError("backup directory could not be opened safely")
+                    backup_parent_fd = _open_parent_directory(
+                        backup_run_fd,
+                        PurePosixPath(relative).parts[:-1],
+                        create=True,
+                    )
+                    if backup_parent_fd is None:
+                        raise DotfileEngineError("backup destination could not be opened safely")
+                    try:
+                        _copy_existing_to_backup_at(
+                            parent_fd,
+                            name,
+                            backup_parent_fd,
+                            name,
+                            max_bytes=max_bytes,
+                        )
+                    finally:
+                        os.close(backup_parent_fd)
+                    _atomic_write_at(parent_fd, name, payload, mode)
+                    results.append({"path": relative, "status": "APPLIED", "backup": True})
+                else:
+                    _atomic_write_at(parent_fd, name, payload, mode)
+                    results.append({"path": relative, "status": "APPLIED"})
+            except (DotfileEngineError, OSError, NotImplementedError):
+                results.append({"path": relative, "status": "FAILED", "reason": "safe_write_failed"})
+            finally:
+                if owned_parent_fd and parent_fd is not None:
+                    os.close(parent_fd)
+        return results
+    finally:
+        for _relative, _payload, _mode, _components, _name, parent_fd, _exists in targets:
+            if parent_fd is not None:
+                os.close(parent_fd)
+        if backup_run_fd is not None:
+            os.close(backup_run_fd)
+        if backup_base_fd is not None:
+            os.close(backup_base_fd)
+        os.close(home_fd)
 
 
 if __name__ == "__main__":
