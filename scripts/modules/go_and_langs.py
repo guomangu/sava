@@ -7,13 +7,13 @@ import os
 import re
 import shutil
 import subprocess
-import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from scripts.lib.json_safety import JsonSafetyError, JsonSyntaxError, parse_json_text
 from scripts.lib.policy_config import PolicyConfigError, load_sync_config
+from scripts.lib.toml_safety import TomlSafetyError, parse_toml_bytes
 
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -169,13 +169,15 @@ def _mise_config_tools(home: Path | None) -> tuple[set[str], bool, bool]:
         if path.is_symlink() or not path.is_file() or path.stat().st_size > _MAX_CONFIG_BYTES:
             return set(), True, True
         with path.open("rb") as stream:
-            document = tomllib.load(stream)
+            document = parse_toml_bytes(
+                stream.read(_MAX_CONFIG_BYTES + 1), max_bytes=_MAX_CONFIG_BYTES
+            )
         tools = document.get("tools", {})
         if not isinstance(tools, dict):
             return set(), True, True
         names = {name for item in tools if (name := _safe_name(item)) is not None}
         return names, len(names) != len(tools), True
-    except (OSError, tomllib.TOMLDecodeError):
+    except (OSError, TomlSafetyError):
         return set(), True, present
 
 

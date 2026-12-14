@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import os
 import stat
-import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+
+from scripts.lib.toml_safety import TomlSafetyError, parse_toml_bytes
 
 
 MAX_CONFIG_FILE_BYTES = 1_048_576
@@ -97,11 +98,9 @@ def _read_policy_document(path: str | os.PathLike[str], *, max_bytes: int) -> tu
                 raise PolicyConfigError("Sava configuration exceeds its size limit")
 
         try:
-            document = tomllib.loads(bytes(data).decode("utf-8", errors="strict"))
-        except (UnicodeError, tomllib.TOMLDecodeError) as exc:
+            document = parse_toml_bytes(bytes(data), max_bytes=limit)
+        except TomlSafetyError as exc:
             raise PolicyConfigError("Sava configuration could not be parsed") from exc
-        if not isinstance(document, dict):
-            raise PolicyConfigError("Sava configuration has an invalid root")
         return document, len(data)
     except PolicyConfigError:
         raise
