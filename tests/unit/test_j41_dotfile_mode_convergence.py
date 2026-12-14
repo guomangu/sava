@@ -203,10 +203,10 @@ class DotfileModeConvergenceTests(unittest.TestCase):
 
             self.assertNotIn(str(sentinel), str(error.exception))
             self.assertNotIn(_SAME_CONTENT, str(error.exception))
+            self.assertNotIn(str(home), str(error.exception))
             self.assertEqual(_SAME_CONTENT, sentinel.read_text(encoding="utf-8"))
             self._assert_effective_mode(self, sentinel, 0o644)
             self.assertEqual([], self._backups(home))
-            self.assertNotIn(str(sentinel), repr(results))
 
     def test_dry_run_does_not_converge_modes_or_create_backups_or_staging(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
