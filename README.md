@@ -53,11 +53,12 @@ recours à un dépôt tiers. L’accès privilégié utilise l’utilisateur roo
 `sudo -n`; Sava ne demande jamais de mot de passe. Si `--no-sudo` est fourni,
 le bootstrap est désactivé quand Python manque, même si Sava s’exécute sous
 root : aucun DNF ni `sudo` n’est lancé et l’opération échoue avec un diagnostic
-générique. La vérification GPG et les
-règles d’import de clés restent celles de DNF. Sava n’ajoute ni n’autorise
-automatiquement de nouvelle clé tierce. Si une clé requise ou un privilège
-non interactif manque, l’opération échoue avec un diagnostic générique. La
-sortie brute de DNF n’est pas affichée.
+générique. Sava ne modifie aucun réglage GPG ou d’import de clés. `--assumeyes`
+répond oui aux questions DNF de l’opération sur le seul sous-ensemble actif
+`fedora`/`updates`. Le sort d’une clé dépend des réglages et du comportement
+DNF; Sava ne garantit pas le refus d’une clé qui demanderait confirmation. Si
+DNF échoue, l’opération s’arrête avec un diagnostic générique. La sortie brute
+de DNF n’est pas affichée.
 
 `--dry-run` reste sans effet de bord : si Python manque, il échoue sans lancer
 DNF. Un Python présent mais plus ancien que 3.11 n’est pas remplacé ni mis à
@@ -69,8 +70,10 @@ documentée pour installer un paquet ([changement Fedora](https://fedoraproject.
 La commande `repo list --json --enabled` de DNF5 permet de lire l’état activé
 des dépôts; l’option générale `--repo` restreint ensuite l’opération aux IDs
 retenus. Dans la configuration DNF, `assumeyes` et `auto_import_local_keys`
-sont des réglages distincts : Sava ne change ni les vérifications de signature
-ni l’import de clés configuré ([commande DNF5 repo](https://dnf5.readthedocs.io/en/stable/commands/repo.8.html),
+sont des réglages distincts. Sava ne modifie aucun réglage GPG ou d’import de
+clés. Comme `--assumeyes` répond oui aux questions DNF, le résultat pour une
+clé demandant confirmation dépend de la configuration et du comportement DNF;
+Sava ne garantit pas son refus ([commande DNF5 repo](https://dnf5.readthedocs.io/en/stable/commands/repo.8.html),
 [options DNF5](https://dnf5.readthedocs.io/en/stable/dnf5.8.html),
 [référence de configuration](https://dnf5.readthedocs.io/en/stable/dnf5.conf.5.html)).
 
