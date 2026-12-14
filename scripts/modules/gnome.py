@@ -9,7 +9,6 @@ import re
 import socket
 import subprocess
 import sys
-import tomllib
 import time
 from pathlib import Path
 from typing import Any, Mapping
@@ -20,6 +19,7 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from scripts.lib.sanitizer import SanitizationError, audit_value, sanitize_text  # noqa: E402
+from scripts.lib.policy_config import PolicyConfigError, load_sync_config  # noqa: E402
 
 try:
     from scripts.lib.gnome_ext_installer import install_extension
@@ -40,9 +40,8 @@ _SHELL_VERSION_RE = re.compile(r"^(?:GNOME Shell\s+)?(?P<version>[0-9]{1,3}(?:\.
 
 def _enabled() -> bool:
     try:
-        with (_ROOT / "config" / "sync.toml").open("rb") as stream:
-            config = tomllib.load(stream)
-    except (OSError, tomllib.TOMLDecodeError):
+        config = load_sync_config(_ROOT / "config" / "sync.toml")
+    except PolicyConfigError:
         return False
     section = config.get("modules", {}).get("gnome", {})
     return bool(section.get("enabled", True)) if isinstance(section, dict) else False
@@ -88,15 +87,14 @@ def _allow_prefixes(context: Mapping[str, Any]) -> tuple[str, ...]:
     if isinstance(supplied, (list, tuple)) and all(isinstance(item, str) for item in supplied):
         return tuple(item for item in supplied if item.startswith("/org/gnome/") and item.endswith("/"))
     try:
-        with (_ROOT / "config" / "sync.toml").open("rb") as stream:
-            config = tomllib.load(stream)
+        config = load_sync_config(_ROOT / "config" / "sync.toml")
         section = config.get("modules", {}).get("gnome", {})
         prefixes = section.get("dconf_allow_prefixes", []) if isinstance(section, dict) else []
         return tuple(
             item for item in prefixes
             if isinstance(item, str) and item.startswith("/org/gnome/") and item.endswith("/")
         )
-    except (OSError, tomllib.TOMLDecodeError):
+    except PolicyConfigError:
         return ()
 
 

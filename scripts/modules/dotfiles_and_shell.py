@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import os
 import re
-import tomllib
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
+
+from scripts.lib.policy_config import PolicyConfigError, load_sync_config
 
 try:
     from scripts.lib.dotfiles_engine import (
@@ -78,8 +79,8 @@ def _sync_configuration(context: Mapping[str, Any]) -> Mapping[str, Any]:
         else Path(__file__).resolve().parents[2] / "config" / "sync.toml"
     )
     try:
-        return tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+        return load_sync_config(path)
+    except PolicyConfigError:
         return {}
 
 

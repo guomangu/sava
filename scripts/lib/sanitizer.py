@@ -13,10 +13,26 @@ import json
 import math
 import os
 import re
-import tomllib
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable
+
+try:
+    from .policy_config import (
+        MAX_CONFIG_FILE_BYTES,
+        PolicyConfigError,
+        PolicyConfigMissing,
+        load_policy_toml,
+        load_sync_config,
+    )
+except ImportError:  # Running from scripts/lib directly.
+    from policy_config import (  # type: ignore[no-redef]
+        MAX_CONFIG_FILE_BYTES,
+        PolicyConfigError,
+        PolicyConfigMissing,
+        load_policy_toml,
+        load_sync_config,
+    )
 
 
 class SanitizationError(ValueError):
@@ -90,20 +106,22 @@ def load_rules(path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
             rules_path = supplied
             config_dir = rules_path.parent
 
-    try:
-        with rules_path.open("rb") as handle:
-            rules = tomllib.load(handle)
-    except (OSError, tomllib.TOMLDecodeError) as exc:
-        raise SanitizationError("Impossible de charger les règles d’assainissement.") from exc
-
     sync_path = config_dir / "sync.toml"
     sync_rules: dict[str, Any] = {}
-    if sync_path.is_file():
-        try:
-            with sync_path.open("rb") as handle:
-                sync_rules = tomllib.load(handle)
-        except (OSError, tomllib.TOMLDecodeError) as exc:
-            raise SanitizationError("Impossible de charger la politique Sava.") from exc
+    max_bytes = MAX_CONFIG_FILE_BYTES
+    try:
+        sync_rules = load_sync_config(sync_path)
+        runtime = sync_rules.get("runtime", {})
+        max_bytes = runtime.get("max_config_file_bytes", MAX_CONFIG_FILE_BYTES)
+    except PolicyConfigMissing:
+        pass
+    except PolicyConfigError as exc:
+        raise SanitizationError("Impossible de charger la politique Sava.") from exc
+
+    try:
+        rules = load_policy_toml(rules_path, max_bytes=max_bytes)
+    except PolicyConfigError as exc:
+        raise SanitizationError("Impossible de charger les règles d’assainissement.") from exc
 
     # Keep the raw TOML tables intact for consumers and expose the adjacent
     # project policy using one explicit key for the audit and dotfile engine.

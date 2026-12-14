@@ -13,6 +13,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from scripts.lib.policy_config import PolicyConfigError, load_sync_config
+
 
 _ROOT = Path(__file__).resolve().parents[2]
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$")
@@ -44,9 +46,8 @@ _EMPTY: dict[str, Any] = {
 
 def _section() -> dict[str, Any]:
     try:
-        with (_ROOT / "config" / "sync.toml").open("rb") as stream:
-            section = tomllib.load(stream).get("modules", {}).get("go_and_langs", {})
-    except (OSError, tomllib.TOMLDecodeError):
+        section = load_sync_config(_ROOT / "config" / "sync.toml").get("modules", {}).get("go_and_langs", {})
+    except PolicyConfigError:
         return {}
     return section if isinstance(section, dict) else {}
 

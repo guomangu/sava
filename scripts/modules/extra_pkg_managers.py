@@ -6,11 +6,12 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
-import tomllib
 from collections.abc import Mapping
 from os import PathLike
 from pathlib import Path
 from typing import Any
+
+from scripts.lib.policy_config import PolicyConfigError, load_sync_config
 
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -28,9 +29,8 @@ _EMPTY: dict[str, list[str]] = {
 
 def _section() -> dict[str, Any]:
     try:
-        with (_ROOT / "config" / "sync.toml").open("rb") as stream:
-            section = tomllib.load(stream).get("modules", {}).get("extra_pkg_managers", {})
-    except (OSError, tomllib.TOMLDecodeError):
+        section = load_sync_config(_ROOT / "config" / "sync.toml").get("modules", {}).get("extra_pkg_managers", {})
+    except PolicyConfigError:
         return {}
     return section if isinstance(section, dict) else {}
 

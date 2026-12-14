@@ -7,10 +7,11 @@ import ipaddress
 import re
 import shutil
 import subprocess
-import tomllib
 from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import unquote, urlsplit
+
+from scripts.lib.policy_config import PolicyConfigError, load_sync_config
 
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -21,9 +22,8 @@ _MAX_URL_LENGTH = 2048
 
 def _enabled() -> bool:
     try:
-        with (_ROOT / "config" / "sync.toml").open("rb") as stream:
-            config = tomllib.load(stream)
-    except (OSError, tomllib.TOMLDecodeError):
+        config = load_sync_config(_ROOT / "config" / "sync.toml")
+    except PolicyConfigError:
         return False
     section = config.get("modules", {}).get("flatpak", {})
     return bool(section.get("enabled", True)) if isinstance(section, dict) else False

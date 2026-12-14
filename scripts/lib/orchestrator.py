@@ -28,7 +28,6 @@ import socket
 import stat
 import sys
 import tempfile
-import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,6 +41,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 try:
     from scripts.lib.runtime import make_command_runner
+    from scripts.lib.policy_config import load_sync_config
     from scripts.lib.sanitizer import (
         SanitizationError,
         audit_manifest,
@@ -53,6 +53,7 @@ try:
     )
 except ImportError:  # Running from a packaged copy with scripts/ on sys.path.
     from runtime import make_command_runner
+    from policy_config import load_sync_config
     from sanitizer import (
         SanitizationError,
         audit_manifest,
@@ -105,9 +106,8 @@ class SecurityAbort(OrchestratorError):
 
 def _read_toml(path: Path) -> dict[str, Any]:
     try:
-        with path.open("rb") as stream:
-            data = tomllib.load(stream)
-    except (OSError, tomllib.TOMLDecodeError) as exc:
+        data = load_sync_config(path)
+    except ValueError as exc:
         raise OrchestratorError("Sava configuration could not be loaded safely") from exc
     return data if isinstance(data, dict) else {}
 
