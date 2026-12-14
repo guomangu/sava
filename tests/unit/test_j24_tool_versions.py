@@ -158,6 +158,68 @@ class DeclaredToolVersionTests(unittest.TestCase):
         self.assertNotIn(marker, repr(payload) + detail)
         self.assertNotIn(str(home), detail)
 
+    def test_mixed_supported_and_unsupported_lists_are_dropped_atomically(self) -> None:
+        module = _module()
+        marker = "PRIVATE_MIXED_VERSION_FIXTURE_244"
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / "fixture-home"
+            home.mkdir(parents=True)
+            (home / ".tool-versions").write_text(
+                "ruby 3.3.0 path:/tmp/" + marker + "\n",
+                encoding="utf-8",
+            )
+            config = home / ".config" / "mise" / "config.toml"
+            config.parent.mkdir(parents=True)
+            config.write_text(
+                "[tools]\nnode = ['22.14.0', 'path:/tmp/" + marker + "']\n",
+                encoding="utf-8",
+            )
+
+            collector = FakeRunner(
+                lambda command: _success(
+                    command,
+                    "{}" if command[:3] == ["mise", "ls", "--installed"] else "",
+                )
+            )
+            payload, code, detail = module.collect(
+                _context(home, {"asdf", "mise"}, collector, dry_run=True)
+            )
+
+            apply_runner = FakeRunner(
+                lambda command: _success(
+                    command,
+                    "{}" if command[:3] == ["mise", "ls", "--installed"] else "",
+                )
+            )
+            apply_payload = {
+                field: payload[field]
+                for field in (
+                    "mise_config_tools",
+                    "mise_config_versions",
+                    "asdf_config_tools",
+                    "asdf_config_versions",
+                )
+            }
+            target_home = Path(directory) / "target-home"
+            apply_code, apply_detail = module.apply(
+                apply_payload,
+                _context(target_home, {"asdf", "mise"}, apply_runner, dry_run=False),
+            )
+
+        self.assertEqual(code, 20, detail)
+        self.assertEqual(payload["mise_config_versions"]["node"], [])
+        self.assertEqual(payload["asdf_config_versions"]["ruby"], [])
+        self.assertNotIn(marker, repr(payload) + detail)
+        self.assertEqual(apply_code, 20, apply_detail)
+        self.assertFalse(
+            any(
+                call[:2] in (["mise", "install"], ["asdf", "install"])
+                or "@latest" in call
+                or "latest" in call
+                for call in apply_runner.calls
+            )
+        )
+
     def test_apply_uses_declared_versions_and_never_adds_latest_for_pinned_tools(self) -> None:
         module = _module()
 
