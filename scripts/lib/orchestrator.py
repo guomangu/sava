@@ -447,9 +447,16 @@ def _load_manifest_file(path: Path, sync: dict[str, Any], rules: dict[str, Any])
     try:
         # A portable aggregate can be larger than any individual source
         # configuration file; it has its own independent size ceiling.
-        max_bytes = sync.get("runtime", {}).get("max_manifest_bytes", MAX_MANIFEST_BYTES)
+        runtime = sync.get("runtime")
+        max_bytes = (
+            runtime.get("max_manifest_bytes", MAX_MANIFEST_BYTES)
+            if isinstance(runtime, Mapping)
+            else MAX_MANIFEST_BYTES
+        )
         if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
             max_bytes = MAX_MANIFEST_BYTES
+        else:
+            max_bytes = min(max_bytes, MAX_MANIFEST_BYTES)
         data = _read_regular_file(path, max_bytes=max_bytes)
         manifest = _parse_manifest(data)
         order = _validate_manifest(manifest, sync, rules)

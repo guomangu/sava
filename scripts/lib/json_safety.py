@@ -34,20 +34,29 @@ def read_bounded_regular_file(
     descriptor: int | None = None
     directory_fd: int | None = None
     try:
+        nofollow_flag = getattr(os, "O_NOFOLLOW", None)
+        directory_flag = getattr(os, "O_DIRECTORY", None)
+        nonblock_flag = getattr(os, "O_NONBLOCK", None)
+        if any(
+            not isinstance(flag, int) or flag == 0
+            for flag in (nofollow_flag, directory_flag, nonblock_flag)
+        ):
+            raise JsonSafetyError("safe JSON file access is unavailable")
+
         candidate = Path(path)
         components = list(candidate.parts)
         directory_flags = (
             os.O_RDONLY
             | getattr(os, "O_CLOEXEC", 0)
-            | getattr(os, "O_DIRECTORY", 0)
-            | getattr(os, "O_NOFOLLOW", 0)
-            | getattr(os, "O_NONBLOCK", 0)
+            | directory_flag
+            | nofollow_flag
+            | nonblock_flag
         )
         file_flags = (
             os.O_RDONLY
             | getattr(os, "O_CLOEXEC", 0)
-            | getattr(os, "O_NOFOLLOW", 0)
-            | getattr(os, "O_NONBLOCK", 0)
+            | nofollow_flag
+            | nonblock_flag
         )
 
         if candidate.is_absolute():
