@@ -43,12 +43,14 @@ class InstallTimeoutTests(unittest.TestCase):
         fake_bin.mkdir()
         trace = root / "commands.log"
         dnf_trace = root / "dnf.log"
+        python_trace = root / "python.args"
         environment = {
             "PATH": str(fake_bin),
             "HOME": str(root / "fixture-home"),
             "SAVA_FAKE_BIN": str(fake_bin),
             "SAVA_TRACE": str(trace),
             "SAVA_DNF_TRACE": str(dnf_trace),
+            "SAVA_PYTHON_TRACE": str(python_trace),
             "SAVA_DNF_EXIT": str(dnf_exit),
             "SAVA_REPO_JSON": REPO_JSON,
         }
@@ -57,7 +59,9 @@ class InstallTimeoutTests(unittest.TestCase):
             _executable(
                 fake_bin / "python3",
                 "#!/bin/sh\n"
-                "if [ \"$1\" = '-c' ]; then exit \"$SAVA_PYTHON_CHECK\"; fi\n"
+                "printf '%s\\0' \"$@\" >> \"$SAVA_PYTHON_TRACE\"\n"
+                "if [ \"$1\" = '-I' ] && [ \"$2\" = '-S' ] && [ \"$3\" = '-c' ]; then "
+                "exit \"$SAVA_PYTHON_CHECK\"; fi\n"
                 "exit 92\n",
             )
             environment["SAVA_PYTHON_CHECK"] = python_check
@@ -88,7 +92,7 @@ class InstallTimeoutTests(unittest.TestCase):
                 "printf '%s\\n' \"$SAVA_REPO_JSON\"; exit 0; fi\n"
                 "printf 'DNF_STDOUT_SENTINEL\\n'; printf 'DNF_STDERR_SENTINEL\\n' >&2\n"
                 "if [ \"$SAVA_DNF_EXIT\" -eq 0 ]; then "
-                "printf '#!/bin/sh\\nif [ \"$1\" = \"-c\" ]; then exit 0; fi\\nexit 92\\n' > \"$SAVA_FAKE_BIN/python3\"; "
+                "printf '#!/bin/sh\\nif [ \"$1\" = \"-I\" ] && [ \"$2\" = \"-S\" ] && [ \"$3\" = \"-c\" ]; then exit 0; fi\\nexit 92\\n' > \"$SAVA_FAKE_BIN/python3\"; "
                 "/bin/chmod 700 \"$SAVA_FAKE_BIN/python3\"; fi\n"
                 "exit \"$SAVA_DNF_EXIT\"\n",
             )
