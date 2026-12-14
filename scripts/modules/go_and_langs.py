@@ -348,25 +348,41 @@ def _lock_exact_version(value: Any) -> str | None:
     return version
 
 
+def _lock_transfer_version(value: Any) -> str | None:
+    """Allow the system selector alongside concrete lock versions in manifests."""
+    version = _safe_version_request(value)
+    if version is not None and version.casefold() == "system":
+        return version
+    return _lock_exact_version(value)
+
+
 def _mise_lock_versions_for_tool(
     raw_entries: Any,
     requests: list[str],
     lockfile_version: int,
 ) -> tuple[list[str], bool]:
     """Resolve one config tool's requests to exact, metadata-free lock versions."""
+    if (
+        not requests
+        or len(requests) > _MAX_VERSIONS_PER_TOOL
+        or len({request.casefold() for request in requests}) != len(requests)
+        or any(_safe_version_request(request) is None for request in requests)
+    ):
+        return [], True
+    exact_requests = [request for request in requests if request.casefold() != "system"]
+    if not exact_requests:
+        # A system selector has no lock entry and needs no install action.
+        return list(requests), False
+
     if isinstance(raw_entries, dict):
         entries = [raw_entries]
-    elif isinstance(raw_entries, list) and all(isinstance(item, dict) for item in raw_entries):
+    elif isinstance(raw_entries, list) and all(
+        isinstance(item, dict) for item in raw_entries
+    ):
         entries = raw_entries
     else:
         return [], True
     if not entries or len(entries) > _MAX_VERSIONS_PER_TOOL:
-        return [], True
-    if (
-        not requests
-        or len(requests) > _MAX_VERSIONS_PER_TOOL
-        or len(set(requests)) != len(requests)
-    ):
         return [], True
 
     exact_versions: list[str] = []
@@ -416,8 +432,8 @@ def _mise_lock_versions_for_tool(
         return [], True
 
     if lockfile_version == 0:
-        resolved: list[str] = []
-        for request in requests:
+        resolved: dict[str, str] = {}
+        for request in exact_requests:
             if _lock_exact_version(request) is None:
                 return [], True
             matches = [
@@ -427,16 +443,22 @@ def _mise_lock_versions_for_tool(
             ]
             if len(matches) != 1:
                 return [], True
-            resolved.append(matches[0])
-        return resolved, False
+            resolved[request] = matches[0]
+        return [
+            request if request.casefold() == "system" else resolved[request]
+            for request in requests
+        ], False
 
-    resolved = []
-    for request in requests:
+    resolved = {}
+    for request in exact_requests:
         matches = specifier_records.get(request, [])
         if len(matches) != 1:
             return [], True
-        resolved.append(matches[0])
-    return resolved, False
+        resolved[request] = matches[0]
+    return [
+        request if request.casefold() == "system" else resolved[request]
+        for request in requests
+    ], False
 
 
 def _read_mise_lock_versions(
@@ -497,12 +519,8 @@ def _read_mise_lock_versions(
     result: dict[str, list[str]] = {}
     malformed = False
     for name in ordered_names:
-        if name not in raw_tools:
-            result[name] = []
-            malformed = True
-            continue
         versions, tool_bad = _mise_lock_versions_for_tool(
-            raw_tools[name], config_versions.get(name, []), lockfile_version
+            raw_tools.get(name), config_versions.get(name, []), lockfile_version
         )
         result[name] = versions
         malformed |= tool_bad
@@ -962,7 +980,7 @@ def _validate(payload: Mapping[str, Any]) -> dict[str, Any] | None:
                 return None
             if len(raw_versions) > _MAX_VERSIONS_PER_TOOL:
                 return None
-            checked = [_lock_exact_version(item) for item in raw_versions]
+            checked = [_lock_transfer_version(item) for item in raw_versions]
             if any(item is None for item in checked):
                 return None
             total_requests += len(checked)
