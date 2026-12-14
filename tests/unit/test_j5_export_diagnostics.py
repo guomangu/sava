@@ -292,6 +292,43 @@ class DotfileAndEditorOmissionTests(unittest.TestCase):
         self.assertEqual(payload["extensions"], {})
         self.assertEqual(payload["settings"], [])
 
+    def test_ide_keybindings_order_survives_collect_and_import_round_trip(self) -> None:
+        setting = ".config/Code/User/keybindings.json"
+        sync = _read_sync()
+        sync["modules"]["ide_and_editors"]["editor_settings_allow"] = [setting]
+        sync["dotfiles"]["allow"] = sorted(set(sync["dotfiles"]["allow"]) | {setting})
+        keybindings = [
+            {"key": "ctrl+k", "command": "fixture.first", "when": "editorTextFocus"},
+            {"key": "ctrl+k", "command": "fixture.second", "when": "editorTextFocus"},
+            {
+                "key": "ctrl+shift+p",
+                "command": "runCommands",
+                "args": {"commands": ["fixture.write", "fixture.close", "fixture.write"]},
+            },
+        ]
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source_home = root / "source-home"
+            source_file = source_home / setting
+            source_file.parent.mkdir(parents=True)
+            source_file.write_text(json.dumps(keybindings, indent=2), encoding="utf-8")
+
+            source_context = _context(source_home, sync=sync)
+            payload, collect_code, collect_detail = ide_and_editors.collect(source_context)
+
+            self.assertEqual(collect_code, 0, collect_detail)
+            self.assertEqual(len(payload["settings"]), 1)
+            self.assertEqual(json.loads(payload["settings"][0]["content"]), keybindings)
+
+            target_home = root / "target-home"
+            target_context = _context(target_home, sync=sync)
+            apply_code, apply_detail = ide_and_editors.apply(payload, target_context)
+
+            self.assertEqual(apply_code, 0, apply_detail)
+            restored_file = target_home / setting
+            self.assertEqual(json.loads(restored_file.read_text(encoding="utf-8")), keybindings)
+
     def test_dotfiles_does_not_duplicate_exact_ide_settings_allowlist(self) -> None:
         setting = ".config/zed/settings.json"
         sync = _read_sync()

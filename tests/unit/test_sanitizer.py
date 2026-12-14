@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import json
 import sys
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -161,6 +162,37 @@ class SanitizerTests(unittest.TestCase):
         self.assertEqual(rendered, canonical_json(second))
         self.assertTrue(rendered.endswith("\n"))
         self.assertLess(rendered.index('"arch"'), rendered.index('"fedora_release"'))
+
+    def test_canonical_json_preserves_nested_array_order_and_duplicates(self) -> None:
+        value = {
+            "z": [
+                {"rules": ["first", "second", "first"]},
+                {"commands": ["write", "close", "write"]},
+            ],
+            "a": {"options": ["beta", "alpha", "beta"]},
+        }
+        reordered_object_keys = {
+            "a": {"options": ["beta", "alpha", "beta"]},
+            "z": [
+                {"rules": ["first", "second", "first"]},
+                {"commands": ["write", "close", "write"]},
+            ],
+        }
+
+        rendered = canonical_json(value)
+
+        self.assertEqual(rendered, canonical_json(reordered_object_keys))
+        self.assertEqual(
+            json.loads(rendered),
+            {
+                "a": {"options": ["beta", "alpha", "beta"]},
+                "z": [
+                    {"rules": ["first", "second", "first"]},
+                    {"commands": ["write", "close", "write"]},
+                ],
+            },
+        )
+        self.assertLess(rendered.index('"a"'), rendered.index('"z"'))
 
     def test_manifest_dotfiles_fail_closed_when_allowlist_is_missing_or_empty(self) -> None:
         manifest = {
