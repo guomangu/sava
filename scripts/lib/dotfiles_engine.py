@@ -227,7 +227,10 @@ def _open_relative_file(root: Path, relative: str, *, max_bytes: int) -> tuple[b
     current_fd: int | None = None
     file_fd: int | None = None
     try:
-        current_fd = os.open(root, directory_flags)
+        # O_NOFOLLOW applies only to the final component of a pathname. Walk
+        # the already-canonical HOME from `/` so every parent is opened
+        # relative to a descriptor with O_NOFOLLOW as well.
+        current_fd = _open_home_directory_fd(root)
         for component in parts[:-1]:
             next_fd = os.open(component, directory_flags, dir_fd=current_fd)
             os.close(current_fd)
