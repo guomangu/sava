@@ -22,6 +22,24 @@ le module le permet, entre éléments. Les échecs et détails sont expurgés : 
 sorties brutes, valeurs de configuration, chemins privés et secrets ne sont
 pas consignés.
 
+## Prérequis et amorçage
+
+Bash 5 et Python 3.11+ sont requis; Sava ne dépend d’aucun paquet Python
+externe. `install.sh` ne lance pas de commande système quand Python est déjà
+compatible. Si `python3` est absent pendant une opération réelle, il tente
+d’installer seulement le paquet Fedora `python3` via `dnf5` ou `dnf`, avec
+confirmation automatique, entrée standard fermée et sortie brute masquée.
+L’exécution se fait directement sous root ou via `sudo -n`; aucun mot de passe
+n’est demandé. Les dépôts actifs et la vérification GPG de DNF ne sont pas
+modifiés. En l’absence de DNF, de privilège non interactif ou si la transaction
+échoue, l’opération s’arrête avec un diagnostic générique. `--dry-run` ne lance
+pas DNF : s’il manque Python, il échoue sans rien installer. Un Python présent
+mais inférieur à 3.11 est refusé sans mise à niveau automatique. Fedora utilise
+DNF5 comme gestionnaire par défaut depuis Fedora 41; la commande d’installation
+de DNF5 accepte `--assumeyes` pour éviter toute confirmation.
+[Changement Fedora](https://fedoraproject.org/wiki/Changes/SwitchToDnf5),
+[commande d’installation DNF5](https://dnf5.readthedocs.io/en/latest/commands/install.8.html).
+
 ## Limites par famille
 
 | Famille | Collecte et restauration |
