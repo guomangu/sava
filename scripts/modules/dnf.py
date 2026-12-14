@@ -124,6 +124,19 @@ def _parse_effective_repo_ids(output: str) -> tuple[list[str], bool]:
         # DNF5 emits no text when no repositories are configured.
         return [], True
 
+    # Older supported DNF output can report enabled repositories as section
+    # headers. Accept only a stream made entirely of valid section IDs; never
+    # collect a section from otherwise unknown text.
+    if all(line.startswith("[") and line.endswith("]") for line in lines):
+        section_ids: set[str] = set()
+        for line in lines:
+            repo_id = _raw_repo_id(line)
+            if repo_id is None:
+                return [], False
+            if repo_id.casefold() != "main":
+                section_ids.add(repo_id)
+        return sorted(section_ids), True
+
     header = " ".join(lines[0].casefold().split())
     has_status = header == "repo id repo name status"
     if header not in {"repo id repo name", "repo id repo name status"}:
