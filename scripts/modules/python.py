@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 import shutil
 import subprocess
@@ -11,6 +10,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from scripts.lib.json_safety import JsonSyntaxError, parse_json_text
 from scripts.lib.policy_config import PolicyConfigError, load_sync_config
 
 
@@ -64,8 +64,7 @@ def _run(context: Mapping[str, Any], argv: list[str]) -> tuple[int, str]:
     return (code if isinstance(code, int) else 1), output
 
 
-def _json_names(output: str, *, key: str | None = None) -> list[str]:
-    document = json.loads(output)
+def _names_from_document(document: Any, *, key: str | None = None) -> list[str]:
     candidates: list[Any] = []
     if isinstance(document, list):
         candidates = document
@@ -99,8 +98,8 @@ def _json_names(output: str, *, key: str | None = None) -> list[str]:
 
 def _parse_uv(output: str) -> list[str]:
     try:
-        document = json.loads(output)
-    except json.JSONDecodeError:
+        document = parse_json_text(output, max_bytes=_MAX_OUTPUT, max_containers=128)
+    except JsonSyntaxError:
         names = {
             safe
             for line in output.splitlines()
@@ -118,11 +117,11 @@ def _parse_uv(output: str) -> list[str]:
         for key, value in document.items()
     ):
         raise ValueError("unrecognized uv data")
-    return _json_names(json.dumps(document))
+    return _names_from_document(document)
 
 
 def _parse_pipx(output: str) -> tuple[list[str], dict[str, list[str]], bool]:
-    document = json.loads(output)
+    document = parse_json_text(output, max_bytes=_MAX_OUTPUT, max_containers=128)
     if not isinstance(document, dict):
         raise ValueError("invalid pipx data")
     venvs = document.get("venvs")
@@ -163,8 +162,8 @@ def _parse_pipx(output: str) -> tuple[list[str], dict[str, list[str]], bool]:
 
 def _parse_poetry(output: str) -> list[str]:
     try:
-        document = json.loads(output)
-    except json.JSONDecodeError:
+        document = parse_json_text(output, max_bytes=_MAX_OUTPUT, max_containers=128)
+    except JsonSyntaxError:
         # Poetry versions without JSON output expose one plugin per table row.
         # Retain only the first safe identifier on each line.
         result = set()
@@ -212,8 +211,8 @@ def _known_empty(output: str, tool: str) -> bool:
     if not stripped:
         return True
     try:
-        document = json.loads(stripped)
-    except json.JSONDecodeError:
+        document = parse_json_text(stripped, max_bytes=_MAX_OUTPUT, max_containers=128)
+    except JsonSyntaxError:
         return bool(_EMPTY_OUTPUT.fullmatch(stripped))
     if tool == "uv":
         if isinstance(document, dict) and "tools" in document:
@@ -232,8 +231,8 @@ def _unrecognized_output(output: str, tool: str) -> bool:
     if not stripped or _EMPTY_OUTPUT.fullmatch(stripped):
         return False
     try:
-        document = json.loads(stripped)
-    except json.JSONDecodeError:
+        document = parse_json_text(stripped, max_bytes=_MAX_OUTPUT, max_containers=128)
+    except JsonSyntaxError:
         document = None
         if tool == "uv":
             for line in stripped.splitlines():
@@ -335,7 +334,7 @@ def _inventory(
                 not has_names and output.strip() and not _known_empty(output, tool)
             ):
                 incomplete = True
-        except (json.JSONDecodeError, TypeError, ValueError):
+        except (TypeError, ValueError):
             incomplete = True
     return inventory, available, incomplete
 
