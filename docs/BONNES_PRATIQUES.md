@@ -22,6 +22,18 @@ Cette note synthétise des documentations primaires consultées pendant la conce
   [spécification TOML 1.0](https://toml.io/en/v1.0.0),
   [recommandations de profondeur du projet toml-test](https://github.com/toml-lang/toml-test#readme)
   et [licence MIT](https://github.com/toml-lang/toml-test/blob/main/LICENSE).
+- Ouvrir les fichiers de configuration sensibles via des descripteurs de
+  répertoires (`os.open(..., dir_fd=...)`) et refuser tout lien symbolique sur
+  chaque composant du chemin. Utiliser `O_NOFOLLOW`, ouvrir sans blocage avec
+  `O_NONBLOCK`, puis vérifier le type régulier avec `fstat`; borner la lecture
+  avant d’analyser le contenu. Si le système ne fournit pas les primitives
+  requises, échouer fermé plutôt que revenir à `Path.open`. Distinguer une
+  configuration facultative absente d’un lien, FIFO, fichier non régulier ou
+  autre erreur, qui doit rendre `PARTIAL` sans publier le chemin ni le contenu.
+  Python documente `dir_fd` pour `os.open` et précise que la prise en charge
+  varie selon les plateformes via `os.supports_dir_fd`; ces opérations sont
+  disponibles sur Unix, pas Windows. [Python `os.open`](https://docs.python.org/3/library/os.html#os.open),
+  [Python `os.supports_dir_fd`](https://docs.python.org/3/library/os.html#os.supports_dir_fd)
 - Garder un mode simulation pur. Le mode check d’Ansible n’applique aucun changement; Sava doit de même séparer nettement le calcul du plan et son exécution réelle. [Modes check et diff d’Ansible](https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_checkmode.html)
 - Utiliser des substitutions de chemins et de versions pour rendre les réglages indépendants du nom de compte et de la version Fedora source.
 - Borner les inventaires volumineux, mais ne jamais marquer `OK` si une limite a écarté des éléments éligibles. Tester séparément la limite exacte (inventaire complet) et le premier élément excédentaire (`PARTIAL`), et préserver les entrées prioritaires nécessaires à la validité du manifeste, comme la toolchain Rust par défaut.
