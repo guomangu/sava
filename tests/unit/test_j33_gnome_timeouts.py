@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import http.client
+import inspect
+import socket
 import socketserver
 import subprocess
 import threading
@@ -172,6 +174,61 @@ class GnomeResponseDeadlineTests(unittest.TestCase):
 
     def _opener(self, route: str, *, final_url: str | None = None) -> _LoopbackOpener:
         return _LoopbackOpener(self.server.server_address[1], route, final_url=final_url)
+
+    def test_https_handler_carries_deadline_into_response_factory_without_network(self) -> None:
+        deadline = time.monotonic() + 10.0
+        operation_timeout = 2.5
+        handler = installer._DeadlineHTTPSHandler(deadline, operation_timeout)
+        captured: dict[str, Any] = {}
+
+        def capture_do_open(connection_factory: Any, request: Any, **kwargs: Any) -> str:
+            captured["connection_factory"] = connection_factory
+            captured["request"] = request
+            captured["kwargs"] = kwargs
+            return "captured-do-open"
+
+        request = urllib.request.Request("https://extensions.gnome.org/test")
+        with patch.object(handler, "do_open", side_effect=capture_do_open):
+            self.assertEqual(handler.https_open(request), "captured-do-open")
+
+        self.assertIs(captured["request"], request)
+        self.assertIs(captured["kwargs"]["context"], handler._context)
+        connection_parameters = inspect.signature(http.client.HTTPSConnection.__init__).parameters
+        if "check_hostname" in connection_parameters:
+            self.assertEqual(
+                captured["kwargs"]["check_hostname"],
+                getattr(handler, "_check_hostname", None),
+            )
+        else:
+            self.assertNotIn("check_hostname", captured["kwargs"])
+
+        connection_kwargs: dict[str, Any] = {
+            "timeout": 1.25,
+            "context": captured["kwargs"]["context"],
+        }
+        if "check_hostname" in connection_parameters:
+            connection_kwargs["check_hostname"] = captured["kwargs"]["check_hostname"]
+        connection = captured["connection_factory"]("dummy.invalid", **connection_kwargs)
+        self.assertIsInstance(connection, installer._DeadlineHTTPSConnection)
+        self.assertEqual(connection.timeout, 1.25)
+
+        client, peer = socket.socketpair()
+        response: http.client.HTTPResponse | None = None
+        try:
+            response = connection.response_class(client, method="GET", url="/")
+            self.assertIsInstance(response, installer._DeadlineHTTPResponse)
+            deadline_raw = response.fp.raw
+            self.assertIsInstance(deadline_raw, installer._DeadlineSocketRaw)
+            self.assertEqual(deadline_raw._deadline, deadline)
+            self.assertEqual(deadline_raw._operation_timeout, operation_timeout)
+        finally:
+            if response is not None:
+                response.close()
+            connection.close()
+            peer.close()
+
+        opener = urllib.request.build_opener(installer._OfficialRedirectHandler(), handler)
+        self.assertIn(handler, opener.handlers)
 
     def test_fast_loopback_response_is_accepted_and_closed(self) -> None:
         opener = self._opener("/fast")
