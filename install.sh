@@ -70,10 +70,12 @@ run_dnf() {
     fi
 }
 
-# DNF5's default `repo list --json` view contains enabled repositories only.
-# Parse its documented array schema without jq/Python: accepting an unknown or
-# malformed shape would make a later --repo option capable of re-enabling a
-# repository that was intentionally disabled.
+# Restrict the read-only listing to these exact repo specs; unrelated third-
+# party IDs cannot block bootstrap or become package sources. `--enabled` only
+# reports IDs that are already active. Parse the documented array schema
+# without jq/Python: accepting an unknown or malformed shape would make a later
+# --repo option capable of re-enabling a repository that was intentionally
+# disabled.
 enabled_fedora_repo_ids() {
     local repo_json line trimmed object_id object_enabled selected
     local array_started=false array_ended=false in_object=false
@@ -82,7 +84,7 @@ enabled_fedora_repo_ids() {
     local previous_closed=false after_comma=false
     local -A seen_ids=()
 
-    if ! repo_json=$(run_dnf repo list --json </dev/null 2>/dev/null); then
+    if ! repo_json=$(run_dnf repo list --json --enabled fedora updates </dev/null 2>/dev/null); then
         return 1
     fi
 
