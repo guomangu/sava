@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import os
 import re
+import selectors
+import signal
 import subprocess
+import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -51,6 +54,9 @@ _SESSION_ENV = (
 _SAFE_SESSION_VALUE = re.compile(r"^[A-Za-z0-9_.:,=/%+-]{1,2048}$")
 _SAFE_DISPLAY_VALUE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 _SAFE_SESSION_LABEL = re.compile(r"^[A-Za-z0-9_.:+-]{1,128}$")
+_DEFAULT_MAX_COMMAND_OUTPUT_BYTES = 2 * 1024 * 1024
+_COMMAND_OUTPUT_READ_CHUNK = 16 * 1024
+_OUTPUT_LIMIT_RETURN_CODE = 125
 
 
 def make_command_runner(
@@ -58,16 +64,21 @@ def make_command_runner(
     home: str | os.PathLike[str] | None = None,
     no_sudo: bool = False,
     default_timeout: int = 60,
+    max_output_bytes: int = _DEFAULT_MAX_COMMAND_OUTPUT_BYTES,
 ) -> CommandRunner:
-    """Return a bounded command runner suitable for module context injection.
+    """Return a command runner with bounded time and captured output.
 
-    Calls use argv arrays, a closed stdin, captured output, a stable locale,
-    and no implicit confirmation. Privileged commands use only ``sudo -n``;
-    lack of non-interactive privilege returns code 77 without prompting.
+    Calls use argv arrays, a closed stdin, concurrently drained stdout/stderr,
+    a stable locale, and no implicit confirmation. The combined captured
+    output is capped at ``max_output_bytes``; an excess kills the command's
+    process group and returns code 125 with empty output. Privileged commands
+    use only ``sudo -n``; lack of non-interactive privilege returns code 77.
     """
 
     if isinstance(default_timeout, bool) or not isinstance(default_timeout, int) or default_timeout < 1:
         default_timeout = 60
+    if isinstance(max_output_bytes, bool) or not isinstance(max_output_bytes, int) or max_output_bytes < 1:
+        max_output_bytes = _DEFAULT_MAX_COMMAND_OUTPUT_BYTES
     resolved_home = _deterministic_home(home)
 
     def run_command(
@@ -94,26 +105,132 @@ def make_command_runner(
             arguments = ["sudo", "-n", "--", *arguments]
 
         try:
-            return subprocess.run(
+            return _run_bounded_command(
                 arguments,
+                result_args=requested,
                 stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout,
-                check=False,
                 env=environment,
                 cwd=_COMMAND_CWD,
-                close_fds=True,
+                timeout=timeout,
+                max_output_bytes=max_output_bytes,
             )
-        except subprocess.TimeoutExpired:
-            return subprocess.CompletedProcess(requested, 124, "", "")
         except OSError:
             return subprocess.CompletedProcess(requested, 127, "", "")
 
     return run_command
+
+
+def _run_bounded_command(
+    argv: Sequence[str],
+    *,
+    result_args: Sequence[str],
+    stdin: int,
+    env: dict[str, str],
+    cwd: Path,
+    timeout: int,
+    max_output_bytes: int,
+) -> CommandResult:
+    """Drain both child pipes without retaining more than the combined cap."""
+
+    process: subprocess.Popen[bytes] | None = None
+    selector: selectors.BaseSelector | None = None
+    streams: list[Any] = []
+    deadline = time.monotonic() + timeout
+    try:
+        process = subprocess.Popen(
+            argv,
+            stdin=stdin,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+            cwd=cwd,
+            close_fds=True,
+            start_new_session=True,
+            bufsize=0,
+        )
+        assert process.stdout is not None and process.stderr is not None
+        streams = [process.stdout, process.stderr]
+        selector = selectors.DefaultSelector()
+        for stream in streams:
+            selector.register(stream, selectors.EVENT_READ)
+
+        captured = [bytearray(), bytearray()]
+        stream_indexes = {process.stdout: 0, process.stderr: 1}
+        total_bytes = 0
+
+        while selector.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(argv, timeout)
+            events = selector.select(remaining)
+            if not events:
+                if deadline - time.monotonic() <= 0:
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                continue
+
+            for key, _ in events:
+                stream = key.fileobj
+                read_size = min(
+                    _COMMAND_OUTPUT_READ_CHUNK,
+                    max_output_bytes - total_bytes + 1,
+                )
+                chunk = os.read(key.fd, read_size)
+                if not chunk:
+                    selector.unregister(stream)
+                    continue
+
+                if total_bytes + len(chunk) > max_output_bytes:
+                    _kill_process_group(process)
+                    return subprocess.CompletedProcess(result_args, _OUTPUT_LIMIT_RETURN_CODE, "", "")
+
+                captured[stream_indexes[stream]].extend(chunk)
+                total_bytes += len(chunk)
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(argv, timeout)
+        returncode = process.wait(timeout=remaining)
+        return subprocess.CompletedProcess(
+            argv,
+            returncode,
+            captured[0].decode("utf-8", errors="replace"),
+            captured[1].decode("utf-8", errors="replace"),
+        )
+    except subprocess.TimeoutExpired:
+        if process is not None:
+            _kill_process_group(process)
+        return subprocess.CompletedProcess(result_args, 124, "", "")
+    except BaseException:
+        if process is not None:
+            _kill_process_group(process)
+        raise
+    finally:
+        if selector is not None:
+            selector.close()
+        for stream in streams:
+            stream.close()
+
+
+def _kill_process_group(process: subprocess.Popen[bytes]) -> None:
+    """Kill and reap a command and descendants that inherited its pipes."""
+
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        try:
+            process.kill()
+        except OSError:
+            pass
+    try:
+        process.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        try:
+            process.kill()
+        except OSError:
+            pass
+        process.wait()
 
 
 def _deterministic_home(home: str | os.PathLike[str] | None) -> str:
