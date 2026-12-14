@@ -11,7 +11,12 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from scripts.lib.json_safety import JsonSafetyError, JsonSyntaxError, parse_json_text
+from scripts.lib.json_safety import (
+    JsonSafetyError,
+    JsonSyntaxError,
+    parse_json_text,
+    read_bounded_regular_file,
+)
 from scripts.lib.policy_config import PolicyConfigError, load_sync_config
 from scripts.lib.toml_safety import TomlSafetyError, parse_toml_bytes
 
@@ -146,64 +151,74 @@ def _read_tool_versions(
     if home is None:
         return set(), {}, False, False
     path = home / ".tool-versions"
-    present = path.exists() or path.is_symlink()
     try:
-        if not present:
-            return set(), {}, False, False
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > _MAX_CONFIG_BYTES:
-            return set(), {}, True, True
+        data = read_bounded_regular_file(
+            path,
+            max_bytes=_MAX_CONFIG_BYTES,
+            distinguish_missing=True,
+        )
+    except FileNotFoundError:
+        return set(), {}, False, False
+    except JsonSafetyError:
+        return set(), {}, True, True
+    try:
+        text = data.decode("utf-8", errors="strict")
+    except UnicodeError:
+        return set(), {}, True, True
+    try:
         output: set[str] = set()
         versions: dict[str, list[str]] = {}
         malformed = False
         total_requests = 0
-        with path.open("r", encoding="utf-8", errors="strict") as stream:
-            for line in stream:
-                # asdf permits inline comments. Remove them before splitting
-                # so the comment text is never interpreted as a version.
-                stripped = line.split("#", 1)[0].strip()
-                if not stripped:
-                    continue
-                fields = stripped.split()
-                name = _safe_name(fields[0])
-                if name is None:
+        for line in text.splitlines():
+            # asdf permits inline comments. Remove them before splitting
+            # so the comment text is never interpreted as a version.
+            stripped = line.split("#", 1)[0].strip()
+            if not stripped:
+                continue
+            fields = stripped.split()
+            name = _safe_name(fields[0])
+            if name is None:
+                malformed = True
+                continue
+            if name not in output:
+                if len(output) >= _MAX_CONFIG_TOOLS:
+                    # The source file has a hard byte limit; continue
+                    # scanning so an over-cap inventory is reported.
                     malformed = True
                     continue
-                if name not in output:
-                    if len(output) >= _MAX_CONFIG_TOOLS:
-                        # The source file has a hard byte limit; continue
-                        # scanning so an over-cap inventory is reported.
-                        malformed = True
-                        continue
-                    output.add(name)
-                    versions[name] = []
-                else:
-                    # Duplicate declarations have manager-specific conflict
-                    # semantics. Invalidate this tool's full request instead
-                    # of silently keeping either declaration.
+                output.add(name)
+                versions[name] = []
+            else:
+                # Duplicate declarations have manager-specific conflict
+                # semantics. Invalidate this tool's full request instead
+                # of silently keeping either declaration.
+                malformed = True
+                versions[name] = []
+                continue
+            if len(fields) < 2:
+                malformed = True
+                continue
+            tool_versions: list[str] = []
+            tool_bad = False
+            for raw_version in fields[1:]:
+                if total_requests >= _MAX_CONFIG_VERSION_REQUESTS or len(tool_versions) >= _MAX_VERSIONS_PER_TOOL:
                     malformed = True
-                    versions[name] = []
+                    tool_bad = True
                     continue
-                if len(fields) < 2:
+                version = _safe_version_request(raw_version)
+                if version is None:
                     malformed = True
+                    tool_bad = True
                     continue
-                tool_versions: list[str] = []
-                tool_bad = False
-                for raw_version in fields[1:]:
-                    if total_requests >= _MAX_CONFIG_VERSION_REQUESTS or len(tool_versions) >= _MAX_VERSIONS_PER_TOOL:
-                        malformed = True
-                        tool_bad = True
-                        continue
-                    version = _safe_version_request(raw_version)
-                    if version is None:
-                        malformed = True
-                        tool_bad = True
-                        continue
-                    tool_versions.append(version)
-                    total_requests += 1
-                versions[name] = [] if tool_bad else tool_versions
+                tool_versions.append(version)
+                total_requests += 1
+            versions[name] = [] if tool_bad else tool_versions
         return output, versions, malformed, True
     except (OSError, UnicodeError):
-        return set(), {}, True, present
+        # Parsing is performed on already-read text; this is a final guard
+        # against unexpected iterator/decoder failures without exposing data.
+        return set(), {}, True, True
 
 
 def _tool_versions(home: Path | None) -> tuple[set[str], bool, bool]:
@@ -218,16 +233,18 @@ def _read_mise_config_tools(
     if home is None:
         return set(), {}, False, False
     path = home / ".config" / "mise" / "config.toml"
-    present = path.exists() or path.is_symlink()
     try:
-        if not present:
-            return set(), {}, False, False
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > _MAX_CONFIG_BYTES:
-            return set(), {}, True, True
-        with path.open("rb") as stream:
-            document = parse_toml_bytes(
-                stream.read(_MAX_CONFIG_BYTES + 1), max_bytes=_MAX_CONFIG_BYTES
-            )
+        data = read_bounded_regular_file(
+            path,
+            max_bytes=_MAX_CONFIG_BYTES,
+            distinguish_missing=True,
+        )
+    except FileNotFoundError:
+        return set(), {}, False, False
+    except JsonSafetyError:
+        return set(), {}, True, True
+    try:
+        document = parse_toml_bytes(data, max_bytes=_MAX_CONFIG_BYTES)
         tools = document.get("tools", {})
         if not isinstance(tools, dict):
             return set(), {}, True, True
@@ -274,8 +291,8 @@ def _read_mise_config_tools(
                 tool_bad = True
             versions[name] = [] if tool_bad else requests
         return names, versions, malformed, True
-    except (OSError, TomlSafetyError):
-        return set(), {}, True, present
+    except TomlSafetyError:
+        return set(), {}, True, True
 
 
 def _mise_config_tools(home: Path | None) -> tuple[set[str], bool, bool]:

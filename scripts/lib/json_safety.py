@@ -27,17 +27,25 @@ class JsonNestingError(JsonSafetyError):
 
 
 def read_bounded_regular_file(
-    path: str | os.PathLike[str], *, max_bytes: int = MAX_JSON_BYTES
+    path: str | os.PathLike[str],
+    *,
+    max_bytes: int = MAX_JSON_BYTES,
+    distinguish_missing: bool = False,
 ) -> bytes:
     """Read a regular file without following symlinks in any path component.
 
     The descriptor walk is relative to already-open directories, so a link in
     the path cannot redirect a later component. The byte limit is checked both
     against the initial metadata and while reading in case the file grows.
+    With ``distinguish_missing=True``, a genuinely absent path raises a generic
+    ``FileNotFoundError``; all unsafe or unsupported reads remain
+    ``JsonSafetyError``.
     """
 
     if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
         raise JsonSafetyError("JSON size limit is invalid")
+    if not isinstance(distinguish_missing, bool):
+        raise JsonSafetyError("missing-file behavior is invalid")
 
     descriptor: int | None = None
     directory_fd: int | None = None
@@ -45,10 +53,11 @@ def read_bounded_regular_file(
         nofollow_flag = getattr(os, "O_NOFOLLOW", None)
         directory_flag = getattr(os, "O_DIRECTORY", None)
         nonblock_flag = getattr(os, "O_NONBLOCK", None)
+        dir_fd_support = getattr(os, "supports_dir_fd", None)
         if any(
             not isinstance(flag, int) or flag == 0
             for flag in (nofollow_flag, directory_flag, nonblock_flag)
-        ):
+        ) or not isinstance(dir_fd_support, set) or os.open not in dir_fd_support:
             raise JsonSafetyError("safe JSON file access is unavailable")
 
         candidate = Path(path)
@@ -103,6 +112,13 @@ def read_bounded_regular_file(
         return bytes(data)
     except JsonSafetyError:
         raise
+    except FileNotFoundError:
+        if distinguish_missing:
+            # Keep the optional absence distinct without including its path.
+            raise FileNotFoundError("JSON file is absent") from None
+        raise JsonSafetyError("JSON file could not be read safely") from None
+    except NotImplementedError:
+        raise JsonSafetyError("safe JSON file access is unavailable") from None
     except (OSError, TypeError, ValueError) as exc:
         # Intentionally omit path and OS details; callers expose only a generic
         # refusal to avoid leaking user supplied filenames or file contents.
