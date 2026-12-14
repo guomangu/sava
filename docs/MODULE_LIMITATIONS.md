@@ -104,12 +104,15 @@ GNOME `PARTIAL`; les autres modules continuent.
 
 Il ne s’agit pas d’une garantie de délai absolue au niveau système. La valeur
 de `urllib`/socket limite chaque opération bloquante, et l’ouverture traite les
-en-têtes en interne avant que le code puisse contrôler l’horloge. Une résolution
-DNS lente, une suite d’opérations d’en-tête qui progresse, ou une E/S noyau
-non interruptible peut donc dépasser le budget avant le prochain point de
-contrôle Python. Au retour, une réponse dont l’échéance est passée est rejetée
-avec un message générique; Sava ne prétend pas pouvoir interrompre tout appel
-du système d’exploitation à l’échéance.
+en-têtes en interne avant que le code puisse contrôler l’horloge. En CPython
+3.11, `HTTPResponse.read1()` sur une réponse chunked peut aussi lire la ligne de
+taille du chunk et les trailers par plusieurs lectures internes avant de
+rendre la main. Une ligne de cadrage lente peut donc différer le prochain
+contrôle monotone et faire dépasser le budget. Une résolution DNS lente, une
+suite d’opérations d’en-tête qui progresse, ou une E/S noyau non interruptible
+peut également retarder ce contrôle. Au retour, une réponse dont l’échéance est
+passée est rejetée avec un message générique; Sava ne prétend pas pouvoir
+interrompre tout appel du système d’exploitation à l’échéance.
 
 Références : [`urllib.request` Python 3.11](https://docs.python.org/3.11/library/urllib.request.html)
 décrit le timeout comme une durée en secondes par opération bloquante;
@@ -117,7 +120,8 @@ décrit le timeout comme une durée en secondes par opération bloquante;
 porte sur les opérations socket bloquantes, et la
 [source CPython 3.11 `HTTPResponse`](https://github.com/python/cpython/blob/3.11/Lib/http/client.py)
 montre que `read()` délègue à son flux et que la lecture chunked peut parcourir
-plusieurs fragments.
+plusieurs fragments; le chemin `read1()` chunked peut traiter la ligne de taille
+et les trailers avant de rendre la main.
 
 Chaque commande enfant `mise` reçoit `MISE_SAFE=1` et `MISE_NO_ENV=1` sans reprendre les valeurs de l’environnement parent. Ces réglages empêchent les commandes de Sava de charger l’environnement mise et ses hooks. Ils ne constituent pas une sandbox pour les scripts de construction associés aux versions/backends installés; le contenu des sources et toolchains reste soumis à la confiance accordée aux distributions de ces outils. Voir les [précautions de sécurité mise](https://mise.jdx.dev/security.html), la documentation des [environnements](https://mise.jdx.dev/environments/) et des [hooks](https://mise.jdx.dev/hooks.html).
 
