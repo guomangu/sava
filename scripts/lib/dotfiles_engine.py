@@ -530,8 +530,8 @@ def _target_exists_at(parent_fd: int, name: str) -> bool:
     return True
 
 
-def _file_signature(metadata: os.stat_result) -> tuple[int, int, int, int, int]:
-    """Return the filesystem identity and change-sensitive metadata we track."""
+def _file_signature(metadata: os.stat_result) -> tuple[int, int, int, int, int, int]:
+    """Return identity, mode, size and timestamps used for race checks."""
 
     return (
         metadata.st_dev,
@@ -539,6 +539,7 @@ def _file_signature(metadata: os.stat_result) -> tuple[int, int, int, int, int]:
         metadata.st_size,
         metadata.st_mtime_ns,
         metadata.st_ctime_ns,
+        stat.S_IMODE(metadata.st_mode),
     )
 
 
@@ -547,7 +548,7 @@ def _read_existing_secure_at(
     name: str,
     *,
     max_bytes: int,
-) -> tuple[bytes, int, tuple[int, int, int, int, int]]:
+) -> tuple[bytes, int, tuple[int, int, int, int, int, int]]:
     """Read a stable regular target and return bytes, mode, and signature."""
 
     flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
@@ -591,13 +592,13 @@ def _copy_existing_to_backup_at(
     backup_name: str,
     *,
     max_bytes: int,
-    expected_source_signature: tuple[int, int, int, int, int] | None = None,
-) -> tuple[int, int, int, int, int]:
+    expected_source_signature: tuple[int, int, int, int, int, int] | None = None,
+) -> tuple[int, int, int, int, int, int]:
     """Copy a stable regular file and return its checked source signature.
 
-    This detects changes observable through file size, identity, mtime and
-    ctime during the copy. It does not create an atomic snapshot against every
-    possible filesystem or concurrent writer behavior.
+    This detects changes observable through file identity, mode, size, mtime
+    and ctime during the copy. It does not create an atomic snapshot against
+    every possible filesystem or concurrent writer behavior.
     """
 
     source_fd: int | None = None
@@ -676,7 +677,7 @@ def _atomic_write_at(
     content: bytes,
     mode: int,
     *,
-    expected_target_signature: tuple[int, int, int, int, int] | None = None,
+    expected_target_signature: tuple[int, int, int, int, int, int] | None = None,
 ) -> None:
     """Atomically replace a basename relative to an already-open directory."""
 
