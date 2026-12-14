@@ -58,7 +58,18 @@ répond oui aux questions DNF de l’opération sur le seul sous-ensemble actif
 `fedora`/`updates`. Le sort d’une clé dépend des réglages et du comportement
 DNF; Sava ne garantit pas le refus d’une clé qui demanderait confirmation. Si
 DNF échoue, l’opération s’arrête avec un diagnostic générique. La sortie brute
-de DNF n’est pas affichée.
+de DNF n’est pas affichée. Chacune des deux commandes DNF de bootstrap est
+bornée par `/usr/bin/timeout` de GNU coreutils : 600 secondes pour l’inventaire
+des dépôts, puis jusqu’à 600 secondes pour l’installation de Python. Après
+SIGTERM, un processus encore actif reçoit SIGKILL après 30 secondes. Si les
+deux appels atteignent leur échéance, cela représente jusqu’à 21 minutes,
+grâces comprises. Un processus bloqué dans un état noyau non interruptible
+(`D`) peut survivre à ces signaux et dépasser ce délai. L’opération échoue de
+façon générique si `timeout` est absent ou si une commande dépasse son délai.
+Une interruption de DNF ne garantit pas le rollback des changements système
+déjà effectués. Fedora 44 et 45 fournissent cet
+utilitaire standard par coreutils ([GNU `timeout`](https://www.gnu.org/software/coreutils/manual/html_node/timeout-invocation.html),
+[paquets Fedora coreutils](https://packages.fedoraproject.org/pkgs/coreutils/coreutils-single/)).
 
 `--dry-run` reste sans effet de bord : si Python manque, il échoue sans lancer
 DNF. Un Python présent mais plus ancien que 3.11 n’est pas remplacé ni mis à
