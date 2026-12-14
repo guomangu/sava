@@ -33,8 +33,10 @@ L’exécution se fait directement sous root ou via `sudo -n`; aucun mot de pass
 n’est demandé. La configuration persistante des dépôts et la vérification GPG
 de DNF ne sont pas modifiées. En l’absence de DNF, de privilège non
 interactif ou si la transaction échoue, l’opération s’arrête avec un
-diagnostic générique. `--dry-run` ne lance
-pas DNF : s’il manque Python, il échoue sans rien installer. Un Python présent
+diagnostic générique. Avec `--no-sudo`, le bootstrap est désactivé lorsque
+Python manque même si le processus s’exécute sous root : aucun DNF ni `sudo`
+n’est lancé et l’opération échoue avec un diagnostic générique. `--dry-run` ne
+lance pas DNF : s’il manque Python, il échoue sans rien installer. Un Python présent
 mais inférieur à 3.11 est refusé sans mise à niveau automatique. `install.sh`
 demande d’abord à DNF5 `repo list --json --enabled fedora updates` et valide
 une liste JSON des dépôts activés. La transaction reçoit dans `--repo` seulement
