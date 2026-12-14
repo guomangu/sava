@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 import os
 import subprocess
 import sys
@@ -77,8 +78,10 @@ def _record(
     extra: str = "",
     *,
     tool: str = "node",
+    backend: str | None = None,
 ) -> str:
-    fields = [f'version = "{version}"', f'backend = "core:{tool}"']
+    backend_name = backend or f"core:{tool}"
+    fields = [f'version = "{version}"', f'backend = "{backend_name}"']
     if specifiers is not None:
         rendered = ", ".join(f'"{item}"' for item in specifiers)
         fields.append(f"specifiers = [{rendered}]")
@@ -320,11 +323,17 @@ class MiseLockTests(unittest.TestCase):
     def test_options_and_sidecar_records_block_only_affected_tools(self) -> None:
         module = _module()
         sidecars = (
-            f'aube = {{ path = "/tmp/{PRIVATE_MARKER}", digest = "deadbeef" }}',
-            f'uv = {{ path = "/tmp/{PRIVATE_MARKER}", digest = "deadbeef" }}',
-            f'options = {{ env = "{PRIVATE_MARKER}" }}',
+            (
+                f'aube = {{ path = "/tmp/{PRIVATE_MARKER}", digest = "deadbeef" }}',
+                2,
+            ),
+            (
+                f'uv = {{ path = "/tmp/{PRIVATE_MARKER}", digest = "deadbeef" }}',
+                2,
+            ),
+            (f'options = {{ env = "{PRIVATE_MARKER}" }}', 1),
         )
-        for sidecar in sidecars:
+        for sidecar, lock_format in sidecars:
             with self.subTest(sidecar=sidecar.split(" =", 1)[0]), tempfile.TemporaryDirectory() as temp_dir:
                 home = Path(temp_dir) / "fixture-home"
                 _write_config(home, "[tools]\nnode = '22'\npython = '3.13'\n")
@@ -333,6 +342,7 @@ class MiseLockTests(unittest.TestCase):
                     _lock_v1(
                         _record("22.14.0", ["22"], sidecar),
                         _record("3.13.1", ["3.13"], tool="python"),
+                        version=lock_format,
                     ),
                 )
                 payload, detail = self.assert_partial_without_leaks(home, PRIVATE_MARKER, "/tmp/")
@@ -351,7 +361,16 @@ class MiseLockTests(unittest.TestCase):
 
     def test_private_lock_metadata_never_enters_payload_or_diagnostics(self) -> None:
         module = _module()
-        secrets = (PRIVATE_MARKER, "private.example.invalid", "sha256:feedface", "signer-private-key")
+        secrets = (
+            PRIVATE_MARKER,
+            "private.example.invalid",
+            "sha256:feedface",
+            "signer-private-key",
+            "PRIVATE_PROVENANCE_SENTINEL",
+            "PRIVATE_REPOSITORY_SENTINEL",
+            "corp:private-backend",
+            "PRIVATE_OPTIONS_SENTINEL",
+        )
         with tempfile.TemporaryDirectory() as temp_dir:
             home = Path(temp_dir) / "fixture-home"
             _write_config(home, "[tools]\nnode = '22'\n")
@@ -361,7 +380,13 @@ class MiseLockTests(unittest.TestCase):
                     _record(
                         "22.14.0",
                         ["22"],
-                        f'url = "https://{secrets[1]}/{secrets[0]}"\nchecksum = "{secrets[2]}"\nprovenance = "{secrets[3]}"',
+                        f'url = "https://{secrets[1]}/{secrets[0]}"\n'
+                        f'checksum = "{secrets[2]}"\n'
+                        f'signer = "{secrets[3]}"\n'
+                        f'provenance = "{secrets[4]}"\n'
+                        f'repository_ids = ["{secrets[5]}"]\n'
+                        'options = {}',
+                        backend=secrets[6],
                     )
                 ),
             )
@@ -370,8 +395,34 @@ class MiseLockTests(unittest.TestCase):
         self.assertEqual(code, 0, detail)
         self.assertEqual(payload["mise_lock_versions"], {"node": ["22.14.0"]})
         rendered = repr(payload) + detail
+        envelope_bytes = json.dumps(
+            {"go_and_langs": payload}, ensure_ascii=False, sort_keys=True
+        ).encode("utf-8")
         for value in secrets:
             self.assertNotIn(value, rendered)
+            self.assertNotIn(value.encode("utf-8"), envelope_bytes)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            home = Path(temp_dir) / "fixture-home"
+            _write_config(home, "[tools]\nnode = '22'\n")
+            _write_lock(
+                home,
+                _lock_v1(
+                    _record(
+                        "22.14.0",
+                        ["22"],
+                        f'options = {{ env = "{secrets[7]}" }}',
+                    )
+                ),
+            )
+            payload, code, detail = module.collect(_context(home))
+
+        self.assertEqual(code, 20, detail)
+        self.assertEqual(payload["mise_lock_versions"], {"node": []})
+        options_envelope = json.dumps(
+            {"go_and_langs": payload}, ensure_ascii=False, sort_keys=True
+        ).encode("utf-8")
+        self.assertNotIn(secrets[7].encode("utf-8"), options_envelope)
 
     def test_lock_byte_cap_is_inclusive_and_one_byte_over_is_rejected(self) -> None:
         module = _module()
