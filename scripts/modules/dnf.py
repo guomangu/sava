@@ -307,11 +307,15 @@ def _verified_fedora_repos(context: Mapping[str, Any], dnf: str) -> list[str]:
         config = _repo_config(context, dnf, repo_id)
         if not config:
             continue
-        if not _config_boolean(config, "enabled"):
+        # The effective repository inventory already came from --enabled;
+        # when this option is omitted, DNF's default is enabled. An explicit
+        # empty/false value still rejects the repository.
+        if not _config_boolean(config, "enabled", True):
             continue
-        if not _config_boolean(config, "gpgcheck"):
-            continue
-        if not _config_boolean(config, "pkg_gpgcheck"):
+        # DNF5 uses pkg_gpgcheck when present and gpgcheck as its alias when
+        # absent. An explicit empty/false package check does not fall back.
+        package_gpgcheck = config.get("pkg_gpgcheck", config.get("gpgcheck"))
+        if not _config_boolean({"check": package_gpgcheck or ""}, "check"):
             continue
         urls = _config_urls(config)
         if not urls or not all(_is_fedora_https_url(url) for url in urls):
