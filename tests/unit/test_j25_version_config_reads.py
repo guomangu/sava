@@ -8,6 +8,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -285,6 +286,7 @@ class VersionConfigNoFollowTests(unittest.TestCase):
 
     def test_required_no_follow_flags_missing_fails_closed(self) -> None:
         json_safety = importlib.import_module("scripts.lib.json_safety")
+        module = _module()
         required_flags = ("O_NOFOLLOW", "O_DIRECTORY", "O_NONBLOCK")
         with tempfile.TemporaryDirectory() as temp_dir:
             home = Path(temp_dir) / "fixture-home"
@@ -292,8 +294,21 @@ class VersionConfigNoFollowTests(unittest.TestCase):
             config.parent.mkdir(parents=True)
             config.write_text("[tools]\npython = '3.13.1'\n", encoding="utf-8")
             for flag in required_flags:
-                with self.subTest(flag=flag), patch.object(json_safety.os, flag, None, create=True):
-                    payload = self.assert_partial_without_leaks(home)
+                safe_os = SimpleNamespace(
+                    O_NOFOLLOW=getattr(os, "O_NOFOLLOW", 0),
+                    O_DIRECTORY=getattr(os, "O_DIRECTORY", 0),
+                    O_NONBLOCK=getattr(os, "O_NONBLOCK", 0),
+                    supports_dir_fd=set(),
+                    open=os.open,
+                )
+                setattr(safe_os, flag, 0)
+                with (
+                    self.subTest(flag=flag),
+                    patch.object(json_safety, "os", safe_os),
+                ):
+                    payload, code, detail = module.collect(_context(home))
+                    self.assertEqual(code, 20, detail)
+                    self.assertNotIn(str(home), repr(payload) + detail)
                     self.assertEqual(payload["mise_config_versions"], {})
 
     def test_dir_fd_support_missing_fails_closed_without_fallback(self) -> None:
@@ -303,7 +318,14 @@ class VersionConfigNoFollowTests(unittest.TestCase):
             config = home / ".config" / "mise" / "config.toml"
             config.parent.mkdir(parents=True)
             config.write_text("[tools]\npython = '3.13.1'\n", encoding="utf-8")
-            with patch.object(json_safety.os, "supports_dir_fd", set(), create=True):
+            safe_os = SimpleNamespace(
+                O_NOFOLLOW=getattr(os, "O_NOFOLLOW", 0),
+                O_DIRECTORY=getattr(os, "O_DIRECTORY", 0),
+                O_NONBLOCK=getattr(os, "O_NONBLOCK", 0),
+                supports_dir_fd=set(),
+                open=os.open,
+            )
+            with patch.object(json_safety, "os", safe_os):
                 payload = self.assert_partial_without_leaks(home)
 
         self.assertEqual(payload["mise_config_versions"], {})
