@@ -49,8 +49,9 @@ class OrchestratorCliTests(unittest.TestCase):
         self.assertTrue(import_args.no_gui)
         self.assertEqual(import_args.only, ["flatpak"])
         self.assertEqual(import_args.manifest, Path("test.json"))
-        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
             parser.parse_args(["trusted-install-repositories"])
+        self.assertEqual(raised.exception.code, 2)
 
     def test_runtime_runner_closes_stdin_and_never_uses_shell(self) -> None:
         with patch("scripts.lib.runtime.subprocess.run") as run:
