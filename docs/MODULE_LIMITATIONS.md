@@ -26,6 +26,11 @@ Le rapport d’import est synchronisé avant son remplacement atomique. Sava
 tente ensuite un `fsync` du dossier, au mieux. Si le système de fichiers refuse
 cette synchronisation, le remplacement reste effectué pour l’exécution
 courante, mais le nom publié du rapport peut ne pas survivre à une panne.
+Les répertoires parents absents sont créés par des opérations relatives aux
+descripteurs, en modes privés; aucun composant qui est un lien symbolique
+n’est suivi. Une cible non régulière ou l’absence des primitives `dir_fd`
+requises bloque l’écriture avec une erreur générique. Le dry-run et le format
+du rapport restent inchangés.
 
 La publication du manifeste utilise un dossier de staging privé (`0700`) et
 un fichier temporaire privé (`0600`), créés et manipulés relativement aux
