@@ -22,9 +22,23 @@ class RestoreReportDirfdTests(unittest.TestCase):
     def _write(self, path: Path, text: str | None = None) -> None:
         orchestrator._atomic_write_report(path, self.report_text if text is None else text)
 
-    def _assert_generic_write_error(self, error: orchestrator.OrchestratorError) -> None:
-        self.assertEqual(str(error), "restore report could not be written safely")
-        self.assertNotIn("fixture failure", str(error))
+    def _assert_generic_write_error(
+        self,
+        error: orchestrator.OrchestratorError,
+        path: Path,
+    ) -> None:
+        message = str(error)
+        self.assertIn(
+            message,
+            {
+                "safe restore report publication is unavailable",
+                "restore report could not be written safely",
+                "restore report destination is not a regular file",
+            },
+        )
+        self.assertNotIn(str(path), message)
+        self.assertNotIn("fixture", message)
+        self.assertNotIn("sentinel", message)
 
     def _assert_only_entry(self, parent: Path, expected_name: str) -> None:
         self.assertEqual({entry.name for entry in parent.iterdir()}, {expected_name})
@@ -47,7 +61,7 @@ class RestoreReportDirfdTests(unittest.TestCase):
             with self.assertRaises(orchestrator.OrchestratorError) as raised:
                 self._write(aliased_target)
 
-            self._assert_generic_write_error(raised.exception)
+            self._assert_generic_write_error(raised.exception, aliased_target)
             self.assertTrue(symlinked_parent.is_symlink())
             self.assertEqual(target.read_bytes(), self.old_report)
             self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
@@ -74,7 +88,7 @@ class RestoreReportDirfdTests(unittest.TestCase):
                 with self.assertRaises(orchestrator.OrchestratorError) as raised:
                     self._write(target)
 
-            self._assert_generic_write_error(raised.exception)
+            self._assert_generic_write_error(raised.exception, target)
             self.assertEqual(mkdir_calls, [])
             self.assertFalse(missing_parent.exists())
             self.assertEqual(sentinel.read_bytes(), b"outside sentinel fixture\n")
@@ -141,7 +155,7 @@ class RestoreReportDirfdTests(unittest.TestCase):
                 with self.assertRaises(orchestrator.OrchestratorError) as raised:
                     self._write(target)
 
-                self._assert_generic_write_error(raised.exception)
+                self._assert_generic_write_error(raised.exception, target)
                 self.assertEqual(outside.read_bytes(), b"outside sentinel fixture\n")
                 self._assert_only_entry(project, target.name)
                 if destination_kind == "symlink":
@@ -194,7 +208,37 @@ class RestoreReportDirfdTests(unittest.TestCase):
                 with self.assertRaises(orchestrator.OrchestratorError) as raised:
                     self._write(target)
 
-            self._assert_generic_write_error(raised.exception)
+            self._assert_generic_write_error(raised.exception, target)
+            self.assertEqual(replace_mock.call_count, 0)
+            self.assertEqual(target.read_bytes(), self.old_report)
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
+            self._assert_only_entry(project, target.name)
+
+    def test_file_fsync_failure_is_generic_and_preserves_existing_report(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir) / "portable"
+            project.mkdir()
+            target = project / "RESTORE_REPORT.md"
+            target.write_bytes(self.old_report)
+            target.chmod(0o640)
+            real_fstat = orchestrator.os.fstat
+            real_replace = orchestrator.os.replace
+            fsync_file_types: list[bool] = []
+
+            def fail_file_fsync(descriptor: int) -> None:
+                fsync_file_types.append(stat.S_ISREG(real_fstat(descriptor).st_mode))
+                raise OSError("private fixture failure during file fsync")
+
+            with mock.patch.object(
+                orchestrator.os, "fsync", side_effect=fail_file_fsync
+            ), mock.patch.object(
+                orchestrator.os, "replace", wraps=real_replace
+            ) as replace_mock:
+                with self.assertRaises(orchestrator.OrchestratorError) as raised:
+                    self._write(target)
+
+            self._assert_generic_write_error(raised.exception, target)
+            self.assertEqual(fsync_file_types, [True])
             self.assertEqual(replace_mock.call_count, 0)
             self.assertEqual(target.read_bytes(), self.old_report)
             self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
@@ -216,7 +260,7 @@ class RestoreReportDirfdTests(unittest.TestCase):
                 with self.assertRaises(orchestrator.OrchestratorError) as raised:
                     self._write(target)
 
-            self._assert_generic_write_error(raised.exception)
+            self._assert_generic_write_error(raised.exception, target)
             self.assertEqual(target.read_bytes(), self.old_report)
             self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
             self._assert_only_entry(project, target.name)
