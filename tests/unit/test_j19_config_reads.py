@@ -61,6 +61,28 @@ class BoundedPolicyConfigReadTests(unittest.TestCase):
 
             self.assertNotIn(str(target), str(raised.exception))
 
+    @unittest.skipUnless(hasattr(os, "symlink"), "requires symlink support")
+    def test_symlinked_parent_directory_is_rejected_before_toml_parse(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            external_dir = root / "external"
+            external_dir.mkdir()
+            (external_dir / "sync.toml").write_text(
+                "[runtime]\nmax_config_file_bytes = 1048576\n",
+                encoding="utf-8",
+            )
+            linked_parent = root / "config-link"
+            try:
+                linked_parent.symlink_to(external_dir, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("directory symlinks are unavailable")
+
+            with patch("scripts.lib.policy_config.tomllib.loads") as parse_toml:
+                with self.assertRaises(PolicyConfigError):
+                    load_sync_config(linked_parent / "sync.toml")
+
+            parse_toml.assert_not_called()
+
     def test_directory_is_rejected_as_non_regular_file(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             with self.assertRaises(PolicyConfigError):
