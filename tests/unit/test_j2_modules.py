@@ -311,15 +311,17 @@ class DnfModuleTests(unittest.TestCase):
         release: str,
         baseurl: str | None = None,
         gpgkey: str | None = None,
-        gpgcheck: str = "1",
         enabled: str = "1",
+        gpgcheck: str = "1",
+        pkg_gpgcheck: str = "1",
     ) -> str:
         url = baseurl or f"https://download-ib01.fedoraproject.org/pub/fedora/linux/releases/{release}/Everything/x86_64/os/"
         key = gpgkey or key_path.as_uri()
         return (
             f'======== "{repo_id}" repository configuration\n'
             f"enabled: {enabled}\n"
-            f"pkg_gpgcheck: {gpgcheck}\n"
+            f"gpgcheck: {gpgcheck}\n"
+            f"pkg_gpgcheck: {pkg_gpgcheck}\n"
             f"baseurl: {url}\n"
             f"gpgkey: {key}\n"
         )
@@ -493,9 +495,14 @@ class DnfModuleTests(unittest.TestCase):
             config = (
                 '======== "fedora" repository configuration: ========\n'
                 "enabled = 1\n"
+                "gpgcheck = 1\n"
                 "pkg_gpgcheck = 1\n"
+                "baseurl =\n"
                 "metalink = https://mirrors.fedoraproject.org/metalink?repo=fedora-45&arch=x86_64\n"
+                "mirrorlist\n"
                 f"gpgkey = {key_path.as_uri()}\n"
+                "proxy_password\n"
+                "proxy_username\n"
             )
             runner = self.Runner(
                 release="45",
@@ -510,6 +517,86 @@ class DnfModuleTests(unittest.TestCase):
                 ["dnf5", "--dump-repo-config=fedora"],
                 [argv for argv, _kwargs in runner.calls],
             )
+
+    def test_fedora_repo_trust_defaults_and_gpgcheck_aliases(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            trusted_dir = Path(temp_dir) / "trusted-keys"
+            trusted_dir.mkdir()
+            key_path = trusted_dir / "RPM-GPG-KEY-fedora"
+            key_path.write_text("synthetic Fedora public key", encoding="utf-8")
+            valid = self._repo_config("fedora", key_path, release="45")
+            accepted_configs = (
+                ("enabled defaults to true", valid.replace("enabled: 1\n", "", 1)),
+                ("pkg_gpgcheck alone", valid.replace("gpgcheck: 1\n", "", 1)),
+                ("gpgcheck fallback", valid.replace("pkg_gpgcheck: 1\n", "", 1)),
+            )
+
+            for label, config in accepted_configs:
+                with self.subTest(setting=label):
+                    runner = self.Runner(
+                        release="45",
+                        configs={"fedora": config},
+                        repo_ids=["fedora"],
+                    )
+
+                    repos = dnf._verified_fedora_repos(
+                        self._trusted_context(runner, trusted_dir),
+                        "dnf5",
+                    )
+
+                    self.assertEqual(["fedora"], repos)
+
+    def test_apply_requires_nonempty_effective_fedora_repo_trust_settings(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            trusted_dir = Path(temp_dir) / "trusted-keys"
+            trusted_dir.mkdir()
+            key_path = trusted_dir / "RPM-GPG-KEY-fedora"
+            key_path.write_text("synthetic Fedora public key", encoding="utf-8")
+            valid = self._repo_config("fedora", key_path, release="45")
+            invalid_configs = (
+                ("disabled repo", valid.replace("enabled: 1\n", "enabled: 0\n", 1)),
+                ("empty enabled", valid.replace("enabled: 1\n", "enabled: \n", 1)),
+                (
+                    "both gpg checks missing",
+                    valid.replace("gpgcheck: 1\n", "", 1).replace("pkg_gpgcheck: 1\n", "", 1),
+                ),
+                (
+                    "both gpg checks empty",
+                    valid.replace("gpgcheck: 1\n", "gpgcheck: \n", 1).replace("pkg_gpgcheck: 1\n", "pkg_gpgcheck: \n", 1),
+                ),
+                (
+                    "effective pkg_gpgcheck false",
+                    valid.replace("pkg_gpgcheck: 1\n", "pkg_gpgcheck: 0\n", 1),
+                ),
+                (
+                    "effective fallback gpgcheck false",
+                    valid.replace("pkg_gpgcheck: 1\n", "", 1).replace("gpgcheck: 1\n", "gpgcheck: 0\n", 1),
+                ),
+                (
+                    "effective fallback gpgcheck empty",
+                    valid.replace("pkg_gpgcheck: 1\n", "", 1).replace("gpgcheck: 1\n", "gpgcheck: \n", 1),
+                ),
+                (
+                    "effective pkg_gpgcheck empty",
+                    valid.replace("pkg_gpgcheck: 1\n", "pkg_gpgcheck: \n", 1),
+                ),
+            )
+
+            for label, config in invalid_configs:
+                with self.subTest(setting=label):
+                    runner = self.Runner(
+                        release="45",
+                        configs={"fedora": config},
+                        repo_ids=["fedora"],
+                    )
+
+                    code, _detail = dnf.apply(
+                        {"packages": ["vim-enhanced"], "third_party_repository_ids": []},
+                        self._trusted_context(runner, trusted_dir),
+                    )
+
+                    self.assertEqual(code, 20)
+                    self.assertFalse(any("--available" in argv or "install" in argv for argv, _kwargs in runner.calls))
 
     def test_apply_dry_run_verifies_repositories_without_package_commands(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
