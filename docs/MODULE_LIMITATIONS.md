@@ -218,6 +218,23 @@ n’est effectué. Les descripteurs gardent l’objet répertoire déjà ouvert 
 mesure ne rend pas l’import transactionnel et ne garantit pas le confinement
 contre tout renommage ou déplacement concurrent. [Python 3.11 `os`](https://docs.python.org/3.11/library/os.html)
 
+Lorsqu’un fichier existant doit être remplacé, son backup conserve la signature
+du descripteur source `(st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns)`.
+Le plafond de taille existant s’applique à cette copie, qui est refusée si elle
+est plus courte ou si cette signature change pendant la lecture. Juste avant
+`os.replace`, le moteur compare par `stat` sans suivi de lien le nom de la cible
+à cette signature. Une divergence fait échouer uniquement ce dotfile avec un
+état générique; les autres entrées continuent. Le backup est créé avec `O_EXCL` et
+son retrait après échec est autorisé seulement si son `dev`/`ino` correspond
+toujours au descripteur créé. Si `fstat` du backup échoue, la cible n’est pas
+remplacée et le cleanup laisse au besoin le fichier vide faute d’identité
+confirmée; ses permissions demandées sont `0600`, éventuellement réduites par
+l’umask. La précision des horodatages varie selon le système de fichiers : ces
+signatures détectent les changements observables mais ne donnent pas un
+instantané atomique. Une mutation après le dernier contrôle no-follow et avant
+le remplacement reste possible. Le dry-run quitte avant la création du backup
+ou d’un fichier de staging. [Python 3.11 `os.stat_result`](https://docs.python.org/3.11/library/os.html#os.stat_result), [Linux `inode(7)`](https://man7.org/linux/man-pages/man7/inode.7.html).
+
 Les autres inventaires plafonnés signalent aussi `PARTIAL` lorsqu’ils
 tronquent des éléments : plus de 10 000 IDs d’extensions IDE, ou plus de
 10 000 unités systemd/polices. Le nombre plafonné n’est jamais présenté comme

@@ -60,9 +60,19 @@ non-interactive et des résultats `OK`/`PARTIAL`/`SKIPPED`/`FAILED`. chezmoi est
 principalement un gestionnaire de dotfiles multi-machine; son modèle complet
 n’est pas un objectif pour Sava.
 
+La [commande `chezmoi apply`](https://www.chezmoi.io/reference/commands/apply/)
+demande confirmation si une cible a changé depuis la dernière écriture de
+chezmoi. Cette interaction ne convient pas à l’import non interactif de Sava.
+Pour une cible existante, Sava compare la signature observée pendant la copie
+du backup puis juste avant le remplacement; si elle a changé, cette entrée
+échoue avec un état générique et les autres dotfiles continuent. L’idée retenue
+est la détection d’un état différent, pas le prompt ni une implémentation
+partagée; aucun code, format ou dépendance chezmoi n’est repris.
+
 Le [dépôt amont chezmoi](https://github.com/twpayne/chezmoi) indique la licence
-MIT. Sava retient l’idée d’un aperçu distinct de l’écriture; aucun code,
-dépendance ou format chezmoi n’est repris.
+MIT, vérifiée dans son fichier de licence. Sava retient l’idée d’un aperçu
+distinct de l’écriture; aucune implémentation, dépendance ou format n’est
+repris.
 
 ### Ansible — état idempotent et simulation
 
