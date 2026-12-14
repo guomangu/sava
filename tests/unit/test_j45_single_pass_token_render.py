@@ -51,7 +51,7 @@ class SinglePassTokenRenderTests(unittest.TestCase):
 
     def test_missing_fedora_version_preserves_its_source_marker(self) -> None:
         content = "{{HOME}}|{{USER}}|{{HOSTNAME}}|{{FEDORA_VERSION}}|{{XDG_CONFIG_HOME}}"
-        env = {"USER": "", "XDG_CONFIG_HOME": ""}
+        env = {"USER": ""}
 
         with (
             mock.patch.dict(os.environ, env, clear=True),
