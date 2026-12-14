@@ -145,6 +145,15 @@ python3 -m unittest discover -s tests/unit -v
 Ils utilisent des fichiers temporaires et faux runners; ils ne lancent pas
 d’export ou d’import sur les configurations personnelles de la machine.
 
+Les politiques TOML du projet (`config/sync.toml` et
+`config/sanitize-rules.toml`) sont lues avec un plafond de 1 Mio par défaut.
+Le paramètre `runtime.max_config_file_bytes` peut fixer une limite plus basse;
+il doit être un entier positif et ne peut pas dépasser ce plafond. Un fichier
+trop grand, symbolique ou non régulier est refusé avant son analyse par
+`tomllib`, avec un diagnostic générique et sans poursuivre l’opération à partir
+d’une politique incomplète. Les fichiers de configuration collectés dans le
+dossier personnel conservent leurs contrôles de taille propres à chaque module.
+
 Le parcours de bout en bout se lance depuis la racine du dépôt avec :
 
 ```bash
