@@ -123,6 +123,10 @@ class InstallTimeoutTests(unittest.TestCase):
         install_text = (PROJECT_ROOT / "install.sh").read_text(encoding="utf-8")
         install_text = install_text.replace("/usr/bin/dnf5", str(fake_bin / "dnf5"))
         install_text = install_text.replace("/usr/bin/dnf", str(fake_bin / "dnf"))
+        # J31 fixtures must never touch a host sudo binary, even after the
+        # runtime stops resolving sudo through PATH. Keep every invocation in
+        # this private script copy pointed at the fake PATH executable.
+        install_text = install_text.replace("/usr/bin/sudo", str(fake_bin / "sudo"))
         if not real_timeout:
             # A private copy makes it possible to emulate an absent utility and
             # to record exact argv without shadowing any host executable.
