@@ -16,7 +16,7 @@ from scripts.lib import dotfiles_engine  # noqa: E402
 
 
 _TARGET = ".config/starship.toml"
-_INDEPENDENT = ".config/z_independent/alacritty.toml"
+_INDEPENDENT = ".config/zed/settings.json"
 _SAME_CONTENT = "add_newline = true\n"
 _OLD_CONTENT = "add_newline = false\n"
 _ERROR_MARKER = "private-mode-fixture-error"
@@ -36,7 +36,7 @@ class DotfileModeConvergenceTests(unittest.TestCase):
             entries.append(
                 {
                     "path": _INDEPENDENT,
-                    "content": "font_size = 12\n",
+                    "content": "{}\n",
                     "mode": 0o600,
                 }
             )
@@ -171,6 +171,7 @@ class DotfileModeConvergenceTests(unittest.TestCase):
             with mock.patch.object(dotfiles_engine.os, "fchmod", side_effect=fail_first_fchmod):
                 results = self._apply(home, include_independent=True)
 
+            self.assertEqual(2, calls)
             by_path = {item.get("path"): item for item in results if item.get("path")}
             self.assertEqual("FAILED", by_path[_TARGET]["status"])
             self.assertEqual("safe_write_failed", by_path[_TARGET]["reason"])
@@ -180,7 +181,7 @@ class DotfileModeConvergenceTests(unittest.TestCase):
             backups = self._backups(home)
             self.assertEqual(1, len(backups))
             self.assertEqual(_OLD_CONTENT, backups[0].read_text(encoding="utf-8"))
-            self.assertTrue((home / _INDEPENDENT).is_file())
+            self.assertEqual("{}\n", (home / _INDEPENDENT).read_text(encoding="utf-8"))
             self.assertFalse(any(home.rglob(".sava-*")))
             self.assertNotIn(_ERROR_MARKER, repr(results))
             self.assertNotIn(str(home), repr(results))
@@ -197,14 +198,15 @@ class DotfileModeConvergenceTests(unittest.TestCase):
             sentinel.chmod(0o644)
             target.symlink_to(sentinel)
 
-            results = self._apply(home, mode=0o600)
+            with self.assertRaises(dotfiles_engine.DotfileEngineError) as error:
+                self._apply(home, mode=0o600)
 
-            self.assertEqual("FAILED", results[0]["status"])
-            self.assertEqual("safe_write_failed", results[0]["reason"])
+            self.assertNotIn(str(sentinel), str(error.exception))
+            self.assertNotIn(_SAME_CONTENT, str(error.exception))
+            self.assertNotIn(str(home), str(error.exception))
             self.assertEqual(_SAME_CONTENT, sentinel.read_text(encoding="utf-8"))
             self._assert_effective_mode(self, sentinel, 0o644)
             self.assertEqual([], self._backups(home))
-            self.assertNotIn(str(sentinel), repr(results))
 
     def test_dry_run_does_not_converge_modes_or_create_backups_or_staging(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
