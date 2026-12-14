@@ -29,11 +29,17 @@ externe. `install.sh` ne lance pas de commande système quand Python est déjà
 compatible. Si `python3` est absent pendant une opération réelle, il tente
 d’installer seulement le paquet Fedora `python3` via `dnf5` ou `dnf`, avec
 confirmation automatique, entrée standard fermée et sortie brute masquée.
-L’exécution se fait directement sous root ou via `sudo -n`; aucun mot de passe
-n’est demandé. La configuration persistante des dépôts et la vérification GPG
-de DNF ne sont pas modifiées. En l’absence de DNF, de privilège non
-interactif ou si la transaction échoue, l’opération s’arrête avec un
-diagnostic générique. Avec `--no-sudo`, le bootstrap est désactivé lorsque
+L’exécution se fait directement sous root ou via le binaire système Fedora
+`/usr/bin/sudo -n`; aucun mot de passe n’est demandé. Le script ne recherche
+pas `sudo` dans le `PATH` de l’appelant et n’exécute pas de shim placé en tête
+de ce chemin. Si `/usr/bin/sudo` manque ou n’est pas exécutable, le bootstrap
+échoue avec un diagnostic générique sans lancer DNF. DNF et GNU `timeout`
+restent appelés par leurs chemins système fixes (`/usr/bin/dnf5`,
+`/usr/bin/dnf` et `/usr/bin/timeout`). La configuration persistante des dépôts
+et la vérification GPG de DNF ne sont pas modifiées. En
+l’absence de DNF, de privilège non interactif ou si la transaction échoue,
+l’opération s’arrête avec un diagnostic générique. Avec `--no-sudo`, le
+bootstrap est désactivé lorsque
 Python manque même si le processus s’exécute sous root : aucun DNF ni `sudo`
 n’est lancé et l’opération échoue avec un diagnostic générique. `--dry-run` ne
 lance pas DNF : s’il manque Python, il échoue sans rien installer. Un Python présent
