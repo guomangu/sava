@@ -34,6 +34,7 @@ Cette note synthétise des documentations primaires consultées pendant la conce
 - Garder les raccourcis personnalisés de `/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/` hors de la collecte automatique : leurs valeurs peuvent contenir des commandes propres à la machine et exécutées lors de l’activation du raccourci. Tous les chemins autorisés restent filtrés, assainis et audités avant publication; leur import sauvegarde les réglages de la cible avant application.
 - Résoudre les extensions GNOME selon la version cible et consigner celles qui ne sont pas compatibles; ne jamais télécharger ni importer une session de navigateur pour les installer.
 - Traiter aussi les réponses du service officiel d’extensions comme des données non fiables : borner leur taille, refuser les JSON de plus de 128 conteneurs (racine incluse), puis valider la compatibilité et l’archive avant installation. Une métadonnée invalide ou incompatible omet l’extension et rend GNOME `PARTIAL`; ne pas afficher l’URL, le contenu reçu ni les détails bruts.
+- Refuser une archive d’extension si deux entrées ont le même chemin après normalisation des séparateurs et retrait du slash terminal des répertoires. Cette vérification évite que des membres ambigus soient interprétés différemment par le validateur et l’installateur GNOME. Voir le [comportement incohérent de `ZipFile` avec des entrées dupliquées](https://github.com/python/cpython/issues/117779).
 
 ## Exécution sans invite
 
