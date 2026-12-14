@@ -11,7 +11,6 @@ from __future__ import annotations
 import os
 import re
 import sys
-import tomllib
 from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -22,6 +21,7 @@ if str(_ROOT) not in sys.path:
 
 from scripts.lib.dotfiles_engine import DotfileEngineError, collect_allowed_files  # noqa: E402
 from scripts.lib.sanitizer import SanitizationError, audit_value, sanitize_text  # noqa: E402
+from scripts.lib.toml_safety import TomlSafetyError, parse_toml_text  # noqa: E402
 
 _PATH_COMPONENT_RE = re.compile(r"^[A-Za-z0-9._+-]{1,100}$")
 _DENIED_COMPONENTS = {
@@ -138,8 +138,8 @@ def collect(context: Mapping[str, Any]) -> tuple[dict[str, Any], int, str]:
     if not isinstance(content, str):
         return payload, 20, "Configuration Topgrade illisible; aucune valeur conservée."
     try:
-        document = tomllib.loads(content)
-    except tomllib.TOMLDecodeError:
+        document = parse_toml_text(content)
+    except TomlSafetyError:
         return payload, 20, "Configuration Topgrade illisible; aucune valeur conservée."
     git_section = document.get("git", {})
     if not isinstance(git_section, Mapping):
