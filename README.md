@@ -181,17 +181,23 @@ backup ou rapport. `--dry-run` affiche le plan sans écrire; `--home` choisit la
 racine de destination. Pour les vérifications, utilisez toujours un HOME de
 fixture temporaire plutôt que le HOME de la session.
 
-La restauration des dotfiles parcourt les répertoires à partir d’un descripteur
-du HOME et utilise des opérations relatives à ces descripteurs avec
-`O_NOFOLLOW` pour les chemins sélectionnés, les backups et le remplacement
-atomique. Si Python ou le système ne fournit pas les capacités POSIX requises,
-Sava échoue sans revenir aux écritures par chemin. Un remplacement d’un
-composant par un lien symbolique après l’ouverture du répertoire ne redirige
-pas ces opérations fd-relatives vers le lien. Cela ne rend pas l’arborescence
-transactionnelle et ne garantit pas le confinement sous le HOME face à tout déplacement ou
-renommage concurrent d’un répertoire déjà ouvert. Les primitives `dir_fd`
-varient selon la plateforme et ne sont disponibles que sur Unix ([Python 3.11,
-`os`](https://docs.python.org/3.11/library/os.html#os.supports_dir_fd)).
+La collecte des dotfiles ouvre le HOME canonique composant par composant depuis
+`/`, avec `dir_fd`, `O_DIRECTORY` et `O_NOFOLLOW` pour chaque répertoire; les
+fichiers sélectionnés par l’allowlist sont ensuite ouverts relativement au fd
+du HOME. Un parent symbolique rencontré pendant ce parcours, ou l’absence d’une
+primitive requise, fait échouer la lecture sans repli par chemin absolu. La
+restauration parcourt elle aussi les répertoires depuis un descripteur du HOME
+et utilise des opérations relatives avec `O_NOFOLLOW` pour les chemins
+sélectionnés, les backups et le remplacement atomique. Un remplacement par un
+lien après l’ouverture d’un répertoire ne redirige pas les opérations fd-relatives
+vers ce lien. Ces garanties n’en font pas une transaction et ne couvrent pas
+tout déplacement ou renommage concurrent d’un répertoire déjà ouvert. Les
+allowlists, les règles d’assainissement, les autres collecteurs et le dry-run
+gardent leur comportement. Les primitives `dir_fd` varient selon la plateforme
+et ne sont disponibles que sur Unix ([Python 3.11 `os.open`](https://docs.python.org/3.11/library/os.html#os.open),
+[chemins relatifs à `dir_fd`](https://docs.python.org/3.11/library/os.html#paths-relative-to-directory-descriptors),
+[`os.supports_dir_fd`](https://docs.python.org/3.11/library/os.html#os.supports_dir_fd),
+[Linux `openat(2)`](https://man7.org/linux/man-pages/man2/openat.2.html)).
 
 La restauration converge aussi les permissions sûres déclarées dans le
 manifeste : `0600` ou `0644`. Une cible n’est `UNCHANGED` que si son contenu
