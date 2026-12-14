@@ -18,6 +18,8 @@ from scripts.lib.toml_safety import TomlSafetyError, parse_toml_bytes
 
 _ROOT = Path(__file__).resolve().parents[2]
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$")
+_VERSION_REQUEST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$")
+_EXACT_VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9]+){2,}(?:[-+][A-Za-z0-9.+-]+)?$")
 _COMPOSER_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,99}/[a-z0-9][a-z0-9_.-]{0,99}$")
 _GEMSPEC_RE = re.compile(r"^(.+)-[0-9][A-Za-z0-9.+_~-]*\.gemspec$")
 _GO_PATH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)+$")
@@ -32,12 +34,17 @@ _KNOWN_EMPTY_RE = re.compile(
 )
 _MAX_OUTPUT = 2 * 1024 * 1024
 _MAX_CONFIG_BYTES = 1024 * 1024
+_MAX_CONFIG_TOOLS = 512
+_MAX_VERSIONS_PER_TOOL = 64
+_MAX_CONFIG_VERSION_REQUESTS = 4096
 _EMPTY: dict[str, Any] = {
     "go_modules": [],
     "mise_tools": [],
     "mise_config_tools": [],
+    "mise_config_versions": {},
     "asdf_plugins": [],
     "asdf_config_tools": [],
+    "asdf_config_versions": {},
     "sdkman_candidates": [],
     "gem_packages": [],
     "composer_packages": [],
@@ -59,6 +66,20 @@ def _enabled() -> bool:
 
 def _safe_name(value: Any) -> str | None:
     if not isinstance(value, str) or not _NAME_RE.fullmatch(value):
+        return None
+    if any(part.casefold() in _PRIVATE_PARTS for part in re.split(r"[._+-]+", value)):
+        return None
+    return value
+
+
+def _safe_version_request(value: Any) -> str | None:
+    """Accept only portable version requests that are safe as one argv item.
+
+    Paths, refs, backend-qualified names, URLs, and shell-like syntax are
+    intentionally excluded. Prefixes and aliases such as ``latest`` remain
+    valid requests, but their resolution can differ between machines.
+    """
+    if not isinstance(value, str) or not _VERSION_REQUEST_RE.fullmatch(value):
         return None
     if any(part.casefold() in _PRIVATE_PARTS for part in re.split(r"[._+-]+", value)):
         return None
@@ -119,66 +140,138 @@ def _home(context: Mapping[str, Any]) -> Path | None:
     return path
 
 
-def _tool_versions(home: Path | None) -> tuple[set[str], bool, bool]:
+def _read_tool_versions(
+    home: Path | None,
+) -> tuple[set[str], dict[str, list[str]], bool, bool]:
     if home is None:
-        return set(), False, False
+        return set(), {}, False, False
     path = home / ".tool-versions"
     present = path.exists() or path.is_symlink()
     try:
         if not present:
-            return set(), False, False
+            return set(), {}, False, False
         if path.is_symlink() or not path.is_file() or path.stat().st_size > _MAX_CONFIG_BYTES:
-            return set(), True, True
+            return set(), {}, True, True
         output: set[str] = set()
+        versions: dict[str, list[str]] = {}
         malformed = False
+        total_requests = 0
         with path.open("r", encoding="utf-8", errors="strict") as stream:
             for line in stream:
-                stripped = line.strip()
-                if not stripped or stripped.startswith("#"):
+                # asdf permits inline comments. Remove them before splitting
+                # so the comment text is never interpreted as a version.
+                stripped = line.split("#", 1)[0].strip()
+                if not stripped:
                     continue
                 fields = stripped.split()
-                if len(fields) < 2:
+                name = _safe_name(fields[0])
+                if name is None:
                     malformed = True
                     continue
-                name = _safe_name(fields[0])
-                if name:
-                    if name in output:
-                        continue
-                    if len(output) >= 512:
-                        # The file is bounded by _MAX_CONFIG_BYTES, so keep
-                        # scanning it to distinguish exactly 512 entries from
-                        # an inventory that was actually truncated.
+                if name not in output:
+                    if len(output) >= _MAX_CONFIG_TOOLS:
+                        # The source file has a hard byte limit; continue
+                        # scanning so an over-cap inventory is reported.
                         malformed = True
                         continue
                     output.add(name)
+                    versions[name] = []
                 else:
+                    # Duplicate declarations have manager-specific conflict
+                    # semantics. Keep the first safe declaration and report
+                    # the ambiguity instead of silently choosing one.
                     malformed = True
-        return output, malformed, True
+                    continue
+                if len(fields) < 2:
+                    malformed = True
+                    continue
+                for raw_version in fields[1:]:
+                    if total_requests >= _MAX_CONFIG_VERSION_REQUESTS or len(versions[name]) >= _MAX_VERSIONS_PER_TOOL:
+                        malformed = True
+                        continue
+                    version = _safe_version_request(raw_version)
+                    if version is None:
+                        malformed = True
+                        continue
+                    versions[name].append(version)
+                    total_requests += 1
+        return output, versions, malformed, True
     except (OSError, UnicodeError):
-        return set(), True, present
+        return set(), {}, True, present
 
 
-def _mise_config_tools(home: Path | None) -> tuple[set[str], bool, bool]:
+def _tool_versions(home: Path | None) -> tuple[set[str], bool, bool]:
+    """Compatibility helper returning the historical name-only result."""
+    names, _versions, malformed, present = _read_tool_versions(home)
+    return names, malformed, present
+
+
+def _read_mise_config_tools(
+    home: Path | None,
+) -> tuple[set[str], dict[str, list[str]], bool, bool]:
     if home is None:
-        return set(), False, False
+        return set(), {}, False, False
     path = home / ".config" / "mise" / "config.toml"
     present = path.exists() or path.is_symlink()
     try:
         if not present:
-            return set(), False, False
+            return set(), {}, False, False
         if path.is_symlink() or not path.is_file() or path.stat().st_size > _MAX_CONFIG_BYTES:
-            return set(), True, True
+            return set(), {}, True, True
         with path.open("rb") as stream:
             document = parse_toml_bytes(
                 stream.read(_MAX_CONFIG_BYTES + 1), max_bytes=_MAX_CONFIG_BYTES
             )
         tools = document.get("tools", {})
         if not isinstance(tools, dict):
-            return set(), True, True
-        names = {name for item in tools if (name := _safe_name(item)) is not None}
-        return names, len(names) != len(tools), True
+            return set(), {}, True, True
+        names: set[str] = set()
+        versions: dict[str, list[str]] = {}
+        malformed = False
+        total_requests = 0
+        for raw_name, raw_versions in tools.items():
+            name = _safe_name(raw_name)
+            if name is None:
+                malformed = True
+                continue
+            if name not in names and len(names) >= _MAX_CONFIG_TOOLS:
+                malformed = True
+                continue
+            names.add(name)
+            # Only direct string and string-array requests have a portable,
+            # side-effect-free meaning here. Structured tool options can
+            # include hooks, environment, URLs, or platform-specific actions.
+            if isinstance(raw_versions, str):
+                raw_requests = [raw_versions]
+            elif isinstance(raw_versions, list):
+                raw_requests = raw_versions
+            else:
+                versions[name] = []
+                malformed = True
+                continue
+            requests: list[str] = []
+            for raw_version in raw_requests:
+                if total_requests >= _MAX_CONFIG_VERSION_REQUESTS or len(requests) >= _MAX_VERSIONS_PER_TOOL:
+                    malformed = True
+                    continue
+                version = _safe_version_request(raw_version)
+                if version is None:
+                    malformed = True
+                    continue
+                requests.append(version)
+                total_requests += 1
+            if not requests:
+                malformed = True
+            versions[name] = requests
+        return names, versions, malformed, True
     except (OSError, TomlSafetyError):
-        return set(), True, present
+        return set(), {}, True, present
+
+
+def _mise_config_tools(home: Path | None) -> tuple[set[str], bool, bool]:
+    """Compatibility helper returning the historical name-only result."""
+    names, _versions, malformed, present = _read_mise_config_tools(home)
+    return names, malformed, present
 
 
 def _sdkman_candidates(home: Path | None) -> tuple[list[str], bool]:
@@ -248,6 +341,80 @@ def _parse_mise(output: str) -> list[str]:
             if safe:
                 names.add(safe)
     return sorted(names, key=str.casefold)
+
+
+def _parse_mise_installed_versions(output: str) -> tuple[dict[str, set[str]], bool]:
+    """Extract safe installed version labels without retaining other JSON data."""
+    try:
+        document = parse_json_text(output, max_bytes=_MAX_OUTPUT, max_containers=128)
+    except JsonSyntaxError:
+        # Older mise versions or wrappers may still emit text. The names can
+        # use the existing syntax-only fallback, but no installed versions
+        # can be proven from that response.
+        return {}, True
+    if not isinstance(document, dict):
+        return {}, True
+    installed: dict[str, set[str]] = {}
+    malformed = False
+    for raw_name, raw_records in document.items():
+        name = _safe_name(raw_name)
+        if name is None:
+            malformed = True
+            continue
+        if isinstance(raw_records, list):
+            records = raw_records
+        elif isinstance(raw_records, dict):
+            records = [raw_records]
+        else:
+            malformed = True
+            continue
+        versions: set[str] = set()
+        for record in records:
+            if isinstance(record, str):
+                raw_version = record
+            elif isinstance(record, dict):
+                raw_version = record.get("version")
+            else:
+                malformed = True
+                continue
+            version = _safe_version_request(raw_version)
+            if version is None:
+                malformed = True
+                continue
+            versions.add(version)
+        if versions:
+            installed[name] = versions
+    return installed, malformed
+
+
+def _parse_asdf_installed_versions(output: str) -> tuple[set[str], bool]:
+    if _KNOWN_EMPTY_RE.fullmatch(output.strip()):
+        return set(), False
+    versions: set[str] = set()
+    malformed = False
+    for line in output.splitlines():
+        value = line.strip()
+        if not value:
+            continue
+        if value.startswith("*"):
+            value = value[1:].strip()
+        # asdf list emits one version per line; don't guess at decorated or
+        # otherwise unfamiliar output.
+        if any(character.isspace() for character in value):
+            malformed = True
+            continue
+        version = _safe_version_request(value)
+        if version is None:
+            malformed = True
+            continue
+        versions.add(version)
+    return versions, malformed
+
+
+def _is_exact_version_request(value: str) -> bool:
+    # Prefixes and aliases are valid but cannot be compared to installed
+    # concrete versions without asking the manager to resolve them.
+    return bool(_EXACT_VERSION_RE.fullmatch(value))
 
 
 def _unrecognized_mise(output: str) -> bool:
@@ -388,11 +555,12 @@ def _user_gems(context: Mapping[str, Any], home: Path | None) -> tuple[list[str]
 
 def _inventory(
     context: Mapping[str, Any], *, include_disabled: bool = False
-) -> tuple[dict[str, Any], set[str], bool]:
+) -> tuple[dict[str, Any], set[str], bool, dict[str, dict[str, set[str]]]]:
     result = dict(_EMPTY)
     result = {key: (dict(value) if isinstance(value, dict) else list(value)) for key, value in result.items()}
     available: set[str] = set()
     incomplete = False
+    installed_versions: dict[str, dict[str, set[str]]] = {"mise": {}}
     home = _home(context)
     options = _section()
     collect_go = include_disabled or bool(options.get("collect_go_module_names", True))
@@ -405,50 +573,44 @@ def _inventory(
         available.add("go")
         result["go_modules"], failed = _go_modules(context, home)
         incomplete |= failed
-    if collect_mise and _available(context, "mise"):
-        available.add("mise")
-        code, output = _run(context, ["mise", "ls", "--installed", "--json"])
-        if code == 0:
-            try:
-                result["mise_tools"] = _parse_mise(output)
-                unrecognized = _unrecognized_mise(output)
-            except JsonSafetyError:
-                # Unsafe or oversized JSON is rejected as one partial source;
-                # never fall back to treating its contents as text.
-                result["mise_tools"] = []
-                incomplete = True
+    if collect_mise:
+        if _available(context, "mise"):
+            available.add("mise")
+            code, output = _run(context, ["mise", "ls", "--installed", "--json"])
+            if code == 0:
+                try:
+                    result["mise_tools"] = _parse_mise(output)
+                    unrecognized = _unrecognized_mise(output)
+                    installed_versions["mise"], versions_bad = _parse_mise_installed_versions(output)
+                except JsonSafetyError:
+                    # Unsafe or oversized JSON is rejected as one partial source;
+                    # never fall back to treating its contents as text.
+                    result["mise_tools"] = []
+                    installed_versions["mise"] = {}
+                    incomplete = True
+                else:
+                    incomplete |= unrecognized or versions_bad
             else:
-                incomplete |= unrecognized
-            config_names, config_bad, _config_present = _mise_config_tools(home)
-            result["mise_config_tools"] = sorted(config_names, key=str.casefold)
-            incomplete |= config_bad
-            if config_names or config_bad:
-                available.add("mise-config")
-        else:
-            incomplete = True
-    elif collect_mise:
-        config_names, config_bad, _config_present = _mise_config_tools(home)
+                incomplete = True
+        config_names, config_versions, config_bad, _config_present = _read_mise_config_tools(home)
         result["mise_config_tools"] = sorted(config_names, key=str.casefold)
+        result["mise_config_versions"] = config_versions
         incomplete |= config_bad
         if config_names or config_bad:
             available.add("mise-config")
-    if collect_asdf and _available(context, "asdf"):
-        available.add("asdf")
-        code, output = _run(context, ["asdf", "plugin", "list"])
-        if code == 0:
-            result["asdf_plugins"] = _parse_name_lines(output)
-            config_names, config_bad, _config_present = _tool_versions(home)
-            result["asdf_config_tools"] = sorted(config_names, key=str.casefold)
-            incomplete |= config_bad
-            if config_names or config_bad:
-                available.add("asdf-config")
-            if _unrecognized_name_lines(output):
+    if collect_asdf:
+        if _available(context, "asdf"):
+            available.add("asdf")
+            code, output = _run(context, ["asdf", "plugin", "list"])
+            if code == 0:
+                result["asdf_plugins"] = _parse_name_lines(output)
+                if _unrecognized_name_lines(output):
+                    incomplete = True
+            else:
                 incomplete = True
-        else:
-            incomplete = True
-    elif collect_asdf:
-        config_names, config_bad, _config_present = _tool_versions(home)
+        config_names, config_versions, config_bad, _config_present = _read_tool_versions(home)
         result["asdf_config_tools"] = sorted(config_names, key=str.casefold)
+        result["asdf_config_versions"] = config_versions
         incomplete |= config_bad
         if config_names or config_bad:
             available.add("asdf-config")
@@ -483,14 +645,14 @@ def _inventory(
                 incomplete = True
         else:
             incomplete = True
-    return result, available, incomplete
+    return result, available, incomplete, installed_versions
 
 
 def collect(context: Mapping[str, Any]) -> tuple[dict[str, Any], int, str]:
     """Collect tool IDs; inspect only exact config files and direct GOPATH/bin entries."""
     if not _enabled():
         return dict(_EMPTY), 10, "Module langages désactivé."
-    payload, available, incomplete = _inventory(context)
+    payload, available, incomplete, _installed_versions = _inventory(context)
     if not available:
         return payload, 10, "Gestionnaires de langages absents; collecte ignorée."
     count = sum(len(value) for value in payload.values())
@@ -499,7 +661,7 @@ def collect(context: Mapping[str, Any]) -> tuple[dict[str, Any], int, str]:
     return payload, 0, f"{count} identifiant(s) d’outils et de paquets collecté(s)."
 
 
-def _validate(payload: Mapping[str, Any]) -> dict[str, list[str]] | None:
+def _validate(payload: Mapping[str, Any]) -> dict[str, Any] | None:
     validators = {
         "go_modules": _safe_go_module,
         "mise_tools": _safe_name,
@@ -510,7 +672,7 @@ def _validate(payload: Mapping[str, Any]) -> dict[str, list[str]] | None:
         "gem_packages": _safe_name,
         "composer_packages": _safe_composer,
     }
-    result: dict[str, list[str]] = {}
+    result: dict[str, Any] = {}
     for field, validator in validators.items():
         raw = payload.get(field, [])
         if not isinstance(raw, list):
@@ -519,11 +681,33 @@ def _validate(payload: Mapping[str, Any]) -> dict[str, list[str]] | None:
         if any(item is None for item in safe):
             return None
         result[field] = sorted(set(safe), key=str.casefold)  # type: ignore[arg-type]
+    total_requests = 0
+    for field in ("mise_config_versions", "asdf_config_versions"):
+        raw_versions = payload.get(field, {})
+        if not isinstance(raw_versions, dict) or len(raw_versions) > _MAX_CONFIG_TOOLS:
+            return None
+        versions: dict[str, list[str]] = {}
+        for raw_name, raw_requests in raw_versions.items():
+            name = _safe_name(raw_name)
+            if name is None or not isinstance(raw_requests, list):
+                return None
+            if len(raw_requests) > _MAX_VERSIONS_PER_TOOL:
+                return None
+            checked = [_safe_version_request(item) for item in raw_requests]
+            if any(item is None for item in checked):
+                return None
+            total_requests += len(checked)
+            if total_requests > _MAX_CONFIG_VERSION_REQUESTS:
+                return None
+            # Keep each list in source order: version managers use its first
+            # item as the default when several versions are declared.
+            versions[name] = list(checked)
+        result[field] = dict(sorted(versions.items(), key=lambda item: item[0].casefold()))
     return result
 
 
 def apply(payload: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, str]:
-    """Reinstall missing tool identifiers; SDKMAN changes remain a safe partial."""
+    """Restore portable language-tool requests; SDKMAN remains a safe partial."""
     if not isinstance(payload, Mapping):
         return 1, "Manifeste langages invalide."
     requested = _validate(payload)
@@ -534,10 +718,18 @@ def apply(payload: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, 
     count = sum(map(len, requested.values()))
     if not count:
         return 10, "Aucun outil de langage déclaré."
-    installed, available, incomplete = _inventory(context, include_disabled=True)
+    installed, available, incomplete, installed_versions = _inventory(
+        context, include_disabled=True
+    )
     if not available:
         return 10, "Gestionnaires de langages absents sur la cible."
     plans: list[list[str]] = []
+    mise_config_names = set(requested["mise_config_tools"]) | set(
+        requested["mise_config_versions"]
+    )
+    asdf_config_names = set(requested["asdf_config_tools"]) | set(
+        requested["asdf_config_versions"]
+    )
     manager_fields = (
         ("go", "go_modules"),
         ("mise", "mise_tools"),
@@ -554,6 +746,12 @@ def apply(payload: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, 
             continue
         current = set(installed[field])
         for name in wanted:
+            # A tool with a configuration request is handled below, where its
+            # declared version takes precedence over the generic latest path.
+            if manager == "mise" and name in mise_config_names:
+                continue
+            if manager == "asdf" and name in asdf_config_names:
+                continue
             if name in current:
                 continue
             if manager == "go":
@@ -568,27 +766,81 @@ def apply(payload: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, 
                 plans.append(
                     ["composer", "global", "require", "--no-interaction", "--no-progress", "--no-scripts", "--no-plugins", name]
                 )
-    for field in ("mise_config_tools", "asdf_config_tools"):
-        manager = "mise" if field == "mise_config_tools" else "asdf"
-        if not requested[field]:
+    for manager, field, versions_field in (
+        ("mise", "mise_config_tools", "mise_config_versions"),
+        ("asdf", "asdf_config_tools", "asdf_config_versions"),
+    ):
+        version_map_present = versions_field in payload
+        version_map = requested[versions_field]
+        names = set(requested[field]) | set(version_map)
+        if not names:
             continue
         if manager not in available:
             incomplete = True
             continue
         current = set(installed["mise_tools" if manager == "mise" else "asdf_plugins"])
-        for name in requested[field]:
+        for name in sorted(names, key=str.casefold):
             if manager == "mise":
-                if name not in current:
+                if version_map_present:
+                    # The new format records empty lists for understood but
+                    # unsupported requests. Never turn those into "latest".
+                    if name not in version_map:
+                        incomplete = True
+                        continue
+                    versions = version_map[name]
+                    if not versions:
+                        incomplete = True
+                        continue
+                    existing = installed_versions["mise"].get(name, set())
+                    for version in versions:
+                        if version.casefold() == "system":
+                            # The system tool is supplied by the target OS; it
+                            # is a selector, not a version to install.
+                            continue
+                        if _is_exact_version_request(version) and version in existing:
+                            continue
+                        plans.append(["mise", "install", f"{name}@{version}"])
+                elif name not in current:
+                    # Version maps were absent in pre-J24 manifests.
                     plans.append(["mise", "install", f"{name}@latest"])
+                continue
+
+            if version_map_present:
+                if name not in version_map:
+                    incomplete = True
+                    continue
+                versions = version_map[name]
+                if not versions:
+                    incomplete = True
+                    continue
+                installable_versions = [
+                    version for version in versions if version.casefold() != "system"
+                ]
+                if not installable_versions:
+                    # asdf delegates system versions to PATH and needs no
+                    # plugin checkout for a pure system declaration.
+                    continue
+                code, output = _run(context, ["asdf", "list", name])
+                existing, list_bad = _parse_asdf_installed_versions(output) if code == 0 else (set(), False)
+                incomplete |= list_bad
+                if name not in current and not existing:
+                    plans.append(["asdf", "plugin", "add", name])
+                for version in installable_versions:
+                    if _is_exact_version_request(version) and version in existing:
+                        continue
+                    plans.append(["asdf", "install", name, version])
             else:
+                # Version maps were absent in pre-J24 manifests.
                 if name not in current:
                     plans.append(["asdf", "plugin", "add", name])
-                code, versions = _run(context, ["asdf", "list", name])
-                if code != 0 or not versions.strip():
+                code, output = _run(context, ["asdf", "list", name])
+                if code != 0 or not output.strip():
                     plans.append(["asdf", "install", name, "latest"])
     # asdf plugin IDs alone do not prove that any version of the tool exists.
     asdf_requested = set(requested["asdf_plugins"])
     for name in sorted(asdf_requested, key=str.casefold):
+        if name in asdf_config_names:
+            continue
         code, versions = _run(context, ["asdf", "list", name])
         if code != 0 or not versions.strip():
             plans.append(["asdf", "install", name, "latest"])
