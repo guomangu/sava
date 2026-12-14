@@ -139,6 +139,11 @@ ni son manifeste. Le runner ne demande pas d’intervention après son lancement
 et nettoie les conteneurs et fichiers temporaires, y compris lorsqu’une étape
 échoue.
 
+Avant les téléchargements et builds, le runner vérifie que Podman peut ouvrir
+son namespace rootless avec `podman unshare`. Si ce précontrôle échoue, le test
+est signalé `E2E SKIPPED` avec le code `77`. Une erreur survenant après ce
+précontrôle reste un échec E2E et ne devient pas un skip.
+
 Le parcours vérifie l’exécution dans ces conteneurs, pas la disponibilité de
 tous les outils facultatifs sur un poste. Un outil absent peut être `SKIPPED`;
 les opérations DNF ou système peuvent être `PARTIAL` ou ignorées si DNF, les
