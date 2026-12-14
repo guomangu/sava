@@ -241,11 +241,17 @@ def _open_relative_file(root: Path, relative: str, *, max_bytes: int) -> tuple[b
             raise DotfileEngineError("allowlisted path is not a regular file")
         if metadata.st_size > max_bytes:
             raise DotfileEngineError("allowlisted file exceeds the configured size limit")
+        signature = _file_signature(metadata)
         with os.fdopen(file_fd, "rb", closefd=True) as stream:
             file_fd = None
             data = stream.read(max_bytes + 1)
-        if len(data) > max_bytes:
-            raise DotfileEngineError("allowlisted file exceeds the configured size limit")
+            if len(data) > max_bytes:
+                raise DotfileEngineError("allowlisted file exceeds the configured size limit")
+            if (
+                len(data) != metadata.st_size
+                or _file_signature(os.fstat(stream.fileno())) != signature
+            ):
+                raise DotfileEngineError("allowlisted file changed while being read")
         return data, metadata
     except OSError as exc:
         if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
