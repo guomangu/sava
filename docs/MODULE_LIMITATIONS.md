@@ -214,8 +214,17 @@ sont ensuite lus relativement au descripteur final. Un parent symbolique ou
 l’absence d’une primitive requise ferme la lecture sans repli par chemin
 absolu. Les fichiers absents restent omis selon le comportement existant; les
 allowlists, règles d’assainissement, autres collecteurs et dry-run ne changent
-pas. Ce parcours n’est pas transactionnel face à tous les déplacements ou
-renommages concurrents. [Python 3.11 `os.open`](https://docs.python.org/3.11/library/os.html#os.open),
+pas. Pour chaque fichier, le collecteur compare sur le même fd `st_dev`,
+`st_ino`, `st_size`, `stat.S_IMODE(st_mode)`, `st_mtime_ns` et `st_ctime_ns`
+avant et après lecture et vérifie que le nombre d’octets lus est exactement
+`st_size`. Une longueur incomplète ou signature divergente omet ce seul
+dotfile avec un motif générique, tandis que les autres continuent. Un
+renommage du nom après ouverture peut livrer le contenu complet de l’ancien
+inode si sa signature reste stable. Ce contrôle ne crée pas de snapshot
+transactionnel; la résolution des horodatages varie selon le système de
+fichiers et ne rend pas toute mutation concurrente observable. [Python 3.11
+`os.fstat`](https://docs.python.org/3.11/library/os.html#os.fstat), [Linux
+`inode(7)`](https://man7.org/linux/man-pages/man7/inode.7.html). [Python 3.11 `os.open`](https://docs.python.org/3.11/library/os.html#os.open),
 [chemins relatifs à `dir_fd`](https://docs.python.org/3.11/library/os.html#paths-relative-to-directory-descriptors),
 [`os.supports_dir_fd`](https://docs.python.org/3.11/library/os.html#os.supports_dir_fd),
 [Linux `openat(2)`](https://man7.org/linux/man-pages/man2/openat.2.html).

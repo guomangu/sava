@@ -193,7 +193,17 @@ lien après l’ouverture d’un répertoire ne redirige pas les opérations fd-
 vers ce lien. Ces garanties n’en font pas une transaction et ne couvrent pas
 tout déplacement ou renommage concurrent d’un répertoire déjà ouvert. Les
 allowlists, les règles d’assainissement, les autres collecteurs et le dry-run
-gardent leur comportement. Les primitives `dir_fd` varient selon la plateforme
+gardent leur comportement. Pour chaque dotfile, Sava compare avant et après
+la lecture, sur le même descripteur, `st_dev`, `st_ino`, `st_size`,
+`stat.S_IMODE(st_mode)`, `st_mtime_ns` et `st_ctime_ns`, et exige que le
+nombre d’octets lus égale la taille initiale. Une longueur ou signature
+différente omet seulement ce fichier avec une cause générique; les autres
+continuent. Si le nom est renommé après ouverture, le contenu complet de
+l’ancien inode reste acceptable si sa signature ne change pas. Ce contrôle
+n’est pas un instantané transactionnel : la granularité des horodatages et
+les garanties de métadonnées dépendent du système de fichiers, qui peut ne
+pas rendre toute écriture concurrente observable. [Python 3.11 `os.fstat`](https://docs.python.org/3.11/library/os.html#os.fstat), [Linux `inode(7)`](https://man7.org/linux/man-pages/man7/inode.7.html). Les primitives
+`dir_fd` varient selon la plateforme
 et ne sont disponibles que sur Unix ([Python 3.11 `os.open`](https://docs.python.org/3.11/library/os.html#os.open),
 [chemins relatifs à `dir_fd`](https://docs.python.org/3.11/library/os.html#paths-relative-to-directory-descriptors),
 [`os.supports_dir_fd`](https://docs.python.org/3.11/library/os.html#os.supports_dir_fd),
