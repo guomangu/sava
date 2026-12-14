@@ -208,6 +208,18 @@ un fichier texte particulier, ajoutez son chemin exact à la clé du module
 concernée et à `dotfiles.allow`. Les contrôles de chemin refusent les liens
 symboliques et chaque contenu doit passer l’assainisseur et l’audit.
 
+À la collecte, le HOME canonique est ouvert depuis `/` en parcourant chaque
+composant avec `dir_fd`, `O_DIRECTORY` et `O_NOFOLLOW`; les chemins autorisés
+sont ensuite lus relativement au descripteur final. Un parent symbolique ou
+l’absence d’une primitive requise ferme la lecture sans repli par chemin
+absolu. Les fichiers absents restent omis selon le comportement existant; les
+allowlists, règles d’assainissement, autres collecteurs et dry-run ne changent
+pas. Ce parcours n’est pas transactionnel face à tous les déplacements ou
+renommages concurrents. [Python 3.11 `os.open`](https://docs.python.org/3.11/library/os.html#os.open),
+[chemins relatifs à `dir_fd`](https://docs.python.org/3.11/library/os.html#paths-relative-to-directory-descriptors),
+[`os.supports_dir_fd`](https://docs.python.org/3.11/library/os.html#os.supports_dir_fd),
+[Linux `openat(2)`](https://man7.org/linux/man-pages/man2/openat.2.html).
+
 À l’import, le moteur dotfiles ouvre les répertoires depuis un descripteur du
 HOME, puis utilise des opérations fd-relatives avec `O_NOFOLLOW` pour examiner,
 lire, sauvegarder et remplacer les destinations. Un échange ultérieur d’un
