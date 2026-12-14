@@ -366,6 +366,7 @@ class DotfileBackupConsistencyTests(unittest.TestCase):
             self.assertEqual([], self._backup_files(home))
             self.assertFalse((home / _INDEPENDENT_PATH).exists())
             self.assertFalse((home / ".local" / "state" / "sava" / "backups").exists())
+            self.assertEqual([], list(home.rglob(".sava-*")))
 
 
 if __name__ == "__main__":
