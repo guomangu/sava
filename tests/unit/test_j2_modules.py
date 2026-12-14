@@ -484,6 +484,33 @@ class DnfModuleTests(unittest.TestCase):
             self.assertTrue(next(kwargs["privileged"] for call, kwargs in runner.calls if "install" in call))
             self.assertFalse(any("rpmfusion-free" in call for call, _kwargs in runner.calls))
 
+    def test_fedora_45_dnf5_54_repo_config_header_is_verified(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            trusted_dir = Path(temp_dir) / "trusted-keys"
+            trusted_dir.mkdir()
+            key_path = trusted_dir / "RPM-GPG-KEY-fedora-45-x86_64"
+            key_path.write_text("synthetic Fedora 45 public key", encoding="utf-8")
+            config = (
+                '======== "fedora" repository configuration: ========\n'
+                "enabled = 1\n"
+                "pkg_gpgcheck = 1\n"
+                "metalink = https://mirrors.fedoraproject.org/metalink?repo=fedora-45&arch=x86_64\n"
+                f"gpgkey = {key_path.as_uri()}\n"
+            )
+            runner = self.Runner(
+                release="45",
+                configs={"fedora": config},
+                repo_ids=["fedora"],
+            )
+
+            repos = dnf._verified_fedora_repos(self._trusted_context(runner, trusted_dir), "dnf5")
+
+            self.assertEqual(["fedora"], repos)
+            self.assertIn(
+                ["dnf5", "--dump-repo-config=fedora"],
+                [argv for argv, _kwargs in runner.calls],
+            )
+
     def test_apply_dry_run_verifies_repositories_without_package_commands(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             trusted_dir = Path(temp_dir) / "trusted-keys"
