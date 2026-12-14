@@ -246,6 +246,14 @@ les autres dotfiles continuent. Une nouvelle importation d’un mode déjà
 conforme ne crée pas de backup. Le dry-run n’applique ni mode ni écriture.
 [Python 3.11 `stat.S_IMODE`](https://docs.python.org/3.11/library/stat.html#stat.S_IMODE), [`os.fchmod`](https://docs.python.org/3.11/library/os.html#os.fchmod).
 
+Le staging est synchronisé avant son remplacement : un échec du `fsync` du
+fichier conserve la cible précédente et fait échouer ce dotfile. Après un
+`os.replace` réussi, le `fsync` du dossier parent est au mieux; son échec ne
+transforme pas l’écriture déjà appliquée en `FAILED`. Selon le système de
+fichiers, le nom remplacé peut ne pas être durable après une panne. [Python
+3.11 `os.replace`](https://docs.python.org/3.11/library/os.html#os.replace),
+[Linux `fsync(2)`](https://man7.org/linux/man-pages/man2/fsync.2.html).
+
 Les autres inventaires plafonnés signalent aussi `PARTIAL` lorsqu’ils
 tronquent des éléments : plus de 10 000 IDs d’extensions IDE, ou plus de
 10 000 unités systemd/polices. Le nombre plafonné n’est jamais présenté comme

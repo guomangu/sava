@@ -220,6 +220,14 @@ ne crée ni backup ni fichier temporaire. [Champs de `os.stat_result` sous
 Python 3.11](https://docs.python.org/3.11/library/os.html#os.stat_result),
 [sémantique des horodatages d’inode Linux](https://man7.org/linux/man-pages/man7/inode.7.html).
 
+Avant de remplacer une cible, Sava synchronise le staging; si ce `fsync` du
+fichier échoue, l’ancienne cible reste intacte et l’écriture échoue. Après un
+`os.replace` réussi, le `fsync` du dossier parent est best effort : son échec
+ne change pas le succès de l’import courant, mais certains systèmes de fichiers
+ne garantissent alors pas la persistance du nom après une panne. [Python 3.11
+`os.replace`](https://docs.python.org/3.11/library/os.html#os.replace),
+[Linux `fsync(2)`](https://man7.org/linux/man-pages/man2/fsync.2.html).
+
 La sortie reste déterministe sur une source inchangée : Sava trie récursivement
 les clés des objets JSON et trie les collections sans ordre (paquets et
 identifiants, par exemple) au moment de leur collecte. Les tableaux de

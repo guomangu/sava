@@ -95,6 +95,8 @@ Cette note synthétise des documentations primaires consultées pendant la conce
   générique; continuer les autres entrées. Le dry-run ne modifie ni les modes
   ni les fichiers. [Python 3.11 `stat.S_IMODE`](https://docs.python.org/3.11/library/stat.html#stat.S_IMODE), [`os.fchmod`](https://docs.python.org/3.11/library/os.html#os.fchmod)
 
+- Pour restaurer un dotfile, synchroniser le staging par `fsync` du fichier avant `os.replace`; une erreur à cette étape doit conserver la cible et échouer l’écriture. Après le remplacement réussi, tenter `fsync` du dossier parent au mieux : une erreur ne doit pas annuler le statut de réussite, car le changement est déjà publié. La persistance de l’entrée de répertoire après panne dépend toutefois du système de fichiers et n’est pas garantie si ce dernier refuse le `fsync` du dossier. [Python 3.11 `os.replace`](https://docs.python.org/3.11/library/os.html#os.replace), [Linux `fsync(2)`](https://man7.org/linux/man-pages/man2/fsync.2.html)
+
 ## Fedora et GNOME
 
 - Utiliser DNF5 pour distinguer les paquets demandés des dépendances (`repoquery --userinstalled`) et garder en tête que le résultat peut inclure des groupes et des raisons d’installation inconnues. Résoudre les noms sur la version cible plutôt que figer des versions Fedora source. [DNF5 `repoquery`](https://dnf5.readthedocs.io/en/latest/commands/repoquery.8.html), [migration depuis DNF4](https://dnf5.readthedocs.io/en/latest/changes_from_dnf4.7.html)
