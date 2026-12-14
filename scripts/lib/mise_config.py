@@ -5,7 +5,10 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .toml_safety import TomlSafetyError, parse_toml_text
+try:
+    from .toml_safety import TomlSafetyError, parse_toml_text
+except ImportError:  # Running the dotfiles CLI directly from scripts/lib.
+    from toml_safety import TomlSafetyError, parse_toml_text
 
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$")
