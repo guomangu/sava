@@ -61,6 +61,35 @@ sont des allowlists exactes; les chemins machine sont neutralisés par des
 jetons. Les rapports et messages n’affichent ni sortie brute des commandes, ni
 contenu des fichiers, ni valeurs sensibles.
 
+## Codes de sortie
+
+`export.sh` et `import.sh` renvoient le résultat global de leurs modules :
+
+| Code | Signification |
+| --- | --- |
+| `0` | Aucun module `PARTIAL` ou `FAILED`. Des modules `SKIPPED` peuvent être présents. |
+| `20` | Au moins un module est `PARTIAL`, sans échec fatal; les autres modules continuent. L’export réel publie le manifeste si son audit complet réussit. L’import réel écrit le rapport de restauration. |
+| `1` | Échec d’un module ou erreur générale qui empêche l’opération de se terminer normalement. |
+| `2` | La sécurité refuse l’opération, ou les arguments de la ligne de commande sont invalides. |
+
+Un mode `--dry-run` ne publie pas de manifeste et n’écrit pas de rapport, même
+si son code est `20`. Pour traiter explicitement un export partiel dans un
+script shell, capturez le code avant de l’interpréter :
+
+```bash
+if ./export.sh; then
+    result=0
+else
+    result=$?
+fi
+
+case "$result" in
+    0)  printf '%s\n' 'Export terminé sans module partiel.' ;;
+    20) printf '%s\n' 'Export partiel; consultez les états affichés.' ;;
+    *)  exit "$result" ;;
+esac
+```
+
 Les limites connues et les cas qui nécessitent une allowlist explicite sont
 décrits dans [Limites des modules](docs/MODULE_LIMITATIONS.md). La migration
 Fedora 44 vers Fedora 45 et Ultramarine 45 est détaillée dans
