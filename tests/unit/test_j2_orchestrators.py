@@ -163,7 +163,11 @@ class OrchestratorCliTests(unittest.TestCase):
                 "SAVA_UNEXPECTED_TRACE": str(trace),
             }
             result = subprocess.run(
-                [shutil.which("bash") or "/bin/bash", str(PROJECT_ROOT / "install.sh")],
+                [
+                    shutil.which("bash") or "/bin/bash",
+                    str(PROJECT_ROOT / "install.sh"),
+                    "--dry-run",
+                ],
                 env=environment,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
