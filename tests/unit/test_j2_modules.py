@@ -619,6 +619,11 @@ class FlatpakModuleTests(unittest.TestCase):
 
 @unittest.skipIf(gnome is None, "GNOME module is not integrated yet")
 class GnomeModuleTests(unittest.TestCase):
+    DCONF_KEYBOARD_PREFIXES = [
+        "/org/gnome/desktop/input-sources/",
+        "/org/gnome/desktop/wm/keybindings/",
+    ]
+
     def test_no_gui_skips_without_running_commands(self) -> None:
         calls: list[list[str]] = []
 
@@ -674,6 +679,94 @@ class GnomeModuleTests(unittest.TestCase):
                 {"uuid": "user-theme@example.invalid", "enabled": True},
             ],
         )
+
+    def test_collection_and_import_accept_keyboard_configuration_only(self) -> None:
+        dconf = (
+            "[desktop/input-sources]\n"
+            "sources=[('xkb', 'fr'), ('ibus', 'anthy')]\n"
+            "xkb-options=['grp:alt_shift_toggle']\n"
+            "[desktop/wm/keybindings]\n"
+            "switch-to-workspace-left=['<Super>Page_Up']\n"
+            "switch-to-workspace-right=['<Super>Page_Down']\n"
+            "[online-accounts]\n"
+            "provider='account@example.invalid'\n"
+            "[desktop/privacy]\n"
+            "remember-recent-files=true\n"
+            "[settings-daemon/plugins/media-keys/custom-keybindings/custom0]\n"
+            "command='sh -c echo do-not-export'\n"
+        )
+
+        def runner(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            if argv[:2] == ["dconf", "dump"]:
+                return subprocess.CompletedProcess(argv, 0, dconf, "")
+            if argv[-1:] in (["--enabled"], ["--disabled"]):
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            return subprocess.CompletedProcess(argv, 1, "", "")
+
+        context = {
+            "has_gui": True,
+            "dconf_allow_prefixes": self.DCONF_KEYBOARD_PREFIXES,
+            "run_command": runner,
+        }
+        payload, code, _detail = gnome.collect(context)
+
+        self.assertEqual(code, 0)
+        self.assertIn("[desktop/input-sources]", payload["dconf"])
+        self.assertIn("sources=[('xkb', 'fr'), ('ibus', 'anthy')]", payload["dconf"])
+        self.assertIn("xkb-options=['grp:alt_shift_toggle']", payload["dconf"])
+        self.assertIn("[desktop/wm/keybindings]", payload["dconf"])
+        self.assertIn("switch-to-workspace-left=['<Super>Page_Up']", payload["dconf"])
+        self.assertIn("switch-to-workspace-right=['<Super>Page_Down']", payload["dconf"])
+        for excluded in (
+            "online-accounts",
+            "account@example.invalid",
+            "recent-files",
+            "do-not-export",
+            "custom-keybindings",
+        ):
+            self.assertNotIn(excluded, payload["dconf"])
+
+        parsed = gnome._parse_dconf_payload(payload["dconf"], context)
+        self.assertEqual(
+            parsed,
+            [
+                ("/org/gnome/desktop/input-sources/sources", "[('xkb', 'fr'), ('ibus', 'anthy')]"),
+                ("/org/gnome/desktop/input-sources/xkb-options", "['grp:alt_shift_toggle']"),
+                (
+                    "/org/gnome/desktop/wm/keybindings/switch-to-workspace-left",
+                    "['<Super>Page_Up']",
+                ),
+                (
+                    "/org/gnome/desktop/wm/keybindings/switch-to-workspace-right",
+                    "['<Super>Page_Down']",
+                ),
+            ],
+        )
+
+    def test_dconf_import_rejects_sensitive_out_of_scope_and_malformed_payloads(self) -> None:
+        context = {"dconf_allow_prefixes": self.DCONF_KEYBOARD_PREFIXES}
+        invalid_payloads = (
+            "[online-accounts]\nprovider='account@example.invalid'\n",
+            "[desktop/privacy]\nremember-recent-files=true\n",
+            "[settings-daemon/plugins/media-keys/custom-keybindings/custom0]\ncommand='echo unsafe'\n",
+            "[desktop/input-sources]\npassword='secret-value'\n",
+            "[desktop/wm/keybindings]\nswitch to workspace=[]\n",
+            "[desktop/input-sources]\nthis-is-not-a-key-value\n",
+        )
+        for payload in invalid_payloads:
+            with self.subTest(payload=payload.splitlines()[0]):
+                with self.assertRaises(ValueError):
+                    gnome._parse_dconf_payload(payload, context)
+
+    def test_dconf_collection_rejects_sensitive_keys_inside_keyboard_scopes(self) -> None:
+        dconf = "[desktop/input-sources]\npassword='secret-value'\n"
+        filtered, rejected, total = gnome._filter_dconf(
+            dconf,
+            {"dconf_allow_prefixes": self.DCONF_KEYBOARD_PREFIXES},
+        )
+        self.assertEqual(filtered, "")
+        self.assertEqual(rejected, 1)
+        self.assertEqual(total, 0)
 
     def test_apply_dry_run_never_writes_dconf_backup_or_extension_state(self) -> None:
         calls: list[list[str]] = []
