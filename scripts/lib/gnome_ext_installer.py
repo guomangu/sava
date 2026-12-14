@@ -226,6 +226,7 @@ def _validate_zip(data: bytes, expected_uuid: str, shell_version: str) -> None:
             if not infos or len(infos) > _MAX_MEMBERS:
                 raise ExtensionInstallError("Archive d’extension invalide.")
             unpacked = 0
+            seen_paths: set[str] = set()
             for entry in infos:
                 name = entry.filename.replace("\\", "/")
                 is_directory = name.endswith("/")
@@ -244,6 +245,12 @@ def _validate_zip(data: bytes, expected_uuid: str, shell_version: str) -> None:
                     or entry.file_size > _MAX_MEMBER_BYTES
                 ):
                     raise ExtensionInstallError("Archive d’extension non sûre.")
+                # Downstream ZIP readers may resolve duplicate member names
+                # differently. Treat a directory and file with the same path
+                # as a collision too; case and Unicode forms remain distinct.
+                if clean_name in seen_paths:
+                    raise ExtensionInstallError("Archive d’extension avec chemins ambigus.")
+                seen_paths.add(clean_name)
                 unpacked += entry.file_size
                 if unpacked > _MAX_UNPACKED_BYTES:
                     raise ExtensionInstallError("Archive d’extension trop volumineuse après extraction.")
