@@ -100,6 +100,32 @@ Le [dépôt amont Ansible](https://github.com/ansible/ansible) indique
 d’idempotence; aucune portion de code, dépendance ou syntaxe de playbook n’est
 reprise.
 
+### DNF5 — lire la configuration des dépôts sans parser les fichiers
+
+Consultation des sources : 2026-12-14.
+
+Le manuel officiel de DNF5 documente l’option générale
+[`--dump-repo-config=REPO_ID`](https://dnf5.readthedocs.io/en/stable/dnf5.8.html)
+comme l’affichage des valeurs de configuration du dépôt sur la sortie standard;
+l’option accepte un ou plusieurs identifiants. Sava interroge cette interface
+pour chaque dépôt activé qu’il examine au lieu d’interpréter directement les
+fichiers `.repo`. Comme ces valeurs déterminent si une source logicielle peut
+être approuvée, une clé GPG distante, un dépôt non Fedora ou des champs
+ambigus/répétés restent refusés. Les fixtures synthétiques vérifient notamment
+un `gpgkey` local suivi d’un distant, des valeurs `pkg_gpgcheck` contradictoires
+et un en-tête de dépôt dupliqué; aucun DNF n’est exécuté par ces tests.
+
+Le README du
+[dépôt amont DNF5](https://github.com/rpm-software-management/dnf5#license)
+indique que les programmes autonomes sont sous **GPLv2+**; `COPYING.md`
+explique aussi le régime LGPLv2.1+ proposé pour certains sous-arbres de
+bibliothèque. Cette distinction est pertinente ici puisque Sava s’appuie sur
+le programme `dnf5` mais ne lie pas ses bibliothèques. Les comparaisons
+Ansible/chezmoi déjà documentées concernent l’orchestration d’état et les
+dotfiles; elles ne définissent pas la sémantique du dump de dépôts DNF5 ni la
+validation de ses options de confiance. Aucun code, dépendance ou format n’est
+repris. Score : `I=5`, `A=10`, `E=2`, `S=25`.
+
 ### OWASP et Ansible — erreurs et chemins dans les journaux E2E
 
 Consultation des sources : 2026-12-14.
