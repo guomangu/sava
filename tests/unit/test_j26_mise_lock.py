@@ -32,6 +32,14 @@ class FakeRunner:
         return subprocess.CompletedProcess(command, 0, output, "")
 
 
+class InstalledNodeRunner(FakeRunner):
+    def __call__(self, argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        command = list(argv)
+        self.calls.append(command)
+        output = '{"node": []}' if command[:3] == ["mise", "ls", "--installed"] else ""
+        return subprocess.CompletedProcess(command, 0, output, "")
+
+
 def _module() -> Any:
     return importlib.import_module("scripts.modules.go_and_langs")
 
@@ -143,6 +151,54 @@ class MiseLockTests(unittest.TestCase):
         self.assertEqual(apply_code, 0)
         self.assertIn(["mise", "install", "node@22.14.0"], apply_runner.calls)
         self.assertNotIn(["mise", "install", "node@latest"], apply_runner.calls)
+
+    def test_invalid_global_config_with_lock_and_installed_empty_tool_never_installs_latest(self) -> None:
+        module = _module()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            home = Path(temp_dir) / "fixture-home"
+            _write_config(home, "[tools]\nnode = [\n")
+            _write_lock(home, _lock_v1(_record("22.14.0", ["22"])))
+
+            export_runner = InstalledNodeRunner()
+            payload, code, detail = module.collect(_context(home, export_runner))
+            self.assertEqual(code, 20, detail)
+            self.assertEqual(payload["mise_lock_versions"], {"node": []})
+            self.assertEqual(payload["mise_tools"], ["node"])
+
+            apply_runner = InstalledNodeRunner()
+            apply_code, _apply_detail = module.apply(payload, _context(home, apply_runner))
+
+        self.assertEqual(apply_code, 20)
+        mise_installs = [call for call in apply_runner.calls if call[:2] == ["mise", "install"]]
+        self.assertEqual(mise_installs, [])
+
+    def test_empty_or_absent_config_does_not_export_lock_only_tools_and_blocks_latest(self) -> None:
+        module = _module()
+        cases = (("config absent", None), ("empty tools table", "[tools]\n"))
+        for label, config_text in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as temp_dir:
+                home = Path(temp_dir) / "fixture-home"
+                if config_text is not None:
+                    _write_config(home, config_text)
+                _write_lock(
+                    home,
+                    _lock_v1(_record("3.3.0", ["3.3"], tool="ruby")),
+                )
+
+                export_runner = InstalledNodeRunner()
+                payload, code, detail = module.collect(_context(home, export_runner))
+                self.assertEqual(code, 20, detail)
+                self.assertEqual(payload["mise_tools"], ["node"])
+                self.assertEqual(payload["mise_config_tools"], [])
+                self.assertEqual(payload["mise_lock_versions"], {"node": []})
+                self.assertNotIn("ruby", repr(payload) + detail)
+
+                apply_runner = InstalledNodeRunner()
+                apply_code, _apply_detail = module.apply(payload, _context(home, apply_runner))
+
+            self.assertEqual(apply_code, 20)
+            mise_installs = [call for call in apply_runner.calls if call[:2] == ["mise", "install"]]
+            self.assertEqual(mise_installs, [])
 
     def test_formats_zero_through_six_are_supported(self) -> None:
         module = _module()
