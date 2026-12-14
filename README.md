@@ -168,6 +168,15 @@ avec `--locked`. Voir la [documentation du lockfile mise](https://mise.jdx.dev/d
 [référence de format](https://mise.jdx.dev/dev-tools/mise-lock-reference.html)
 et les [réglages mise](https://mise.jdx.dev/configuration/settings.html).
 
+Le sélecteur mise `system` signifie que l’outil vient du système : il ne
+demande aucune installation et n’a pas besoin d’une entrée dans le lockfile.
+Une liste peut conserver `system` avec d’autres demandes associées au lock;
+l’import n’installe que les versions exactes non-`system`. Si une demande
+non-`system` d’un outil ne peut pas être associée sans ambiguïté, aucune des
+versions de cet outil n’est installée et le module reste `PARTIAL`.
+Voir la [sémantique des requêtes mise](https://mise.jdx.dev/dev-tools/versions.html)
+et la [référence du lockfile](https://mise.jdx.dev/dev-tools/mise-lock-reference.html).
+
 Un mode `--dry-run` ne publie pas de manifeste et n’écrit pas de rapport, même
 si son code est `20`. Pour traiter explicitement un export partiel dans un
 script shell, capturez le code avant de l’interpréter :
