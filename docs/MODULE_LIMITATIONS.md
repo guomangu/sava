@@ -33,22 +33,24 @@ L’exécution se fait directement sous root ou via `sudo -n`; aucun mot de pass
 n’est demandé. La configuration persistante des dépôts et la vérification GPG
 de DNF ne sont pas modifiées. En l’absence de DNF, de privilège non
 interactif ou si la transaction échoue, l’opération s’arrête avec un
-diagnostic générique. `--dry-run` ne lance
-pas DNF : s’il manque Python, il échoue sans rien installer. Un Python présent
+diagnostic générique. Avec `--no-sudo`, le bootstrap est désactivé lorsque
+Python manque même si le processus s’exécute sous root : aucun DNF ni `sudo`
+n’est lancé et l’opération échoue avec un diagnostic générique. `--dry-run` ne
+lance pas DNF : s’il manque Python, il échoue sans rien installer. Un Python présent
 mais inférieur à 3.11 est refusé sans mise à niveau automatique. `install.sh`
 demande d’abord à DNF5 `repo list --json --enabled fedora updates` et valide
 une liste JSON des dépôts activés. La transaction reçoit dans `--repo` seulement
 le sous-ensemble exact présent parmi `fedora` et `updates`; liste JSON invalide
-ou absence de dépôt officiel correspond à un échec fermé. Aucun repli tiers
-n’est tenté. Sava n’ajoute ni n’autorise automatiquement de nouvelle clé
-tierce. Les contrôles de signature et la politique d’import de clés restent
-ceux de DNF. Dans DNF5, `--assumeyes` répond
-automatiquement aux confirmations d’opération, tandis que `auto_import_local_keys`
-est un réglage distinct de la configuration de clés. Sava ne change aucun de
-ces réglages. Si un dépôt officiel ou une clé requise manque, l’installation
-échoue avec un diagnostic générique. Fedora utilise DNF5 comme gestionnaire par
-défaut depuis Fedora 41; la commande d’installation de DNF5 accepte
-`--assumeyes` pour éviter toute confirmation.
+ou absence de dépôt officiel correspond à un échec fermé. Aucun autre ID de
+dépôt n’est transmis. Sava ne modifie aucun réglage GPG ou d’import de clés.
+Dans DNF5, `--assumeyes` répond oui à toutes les questions DNF posées pour cette
+opération sur les dépôts retenus. `auto_import_local_keys` est un réglage
+distinct; le sort d’une clé dépend des réglages et du comportement DNF, sans
+garantie que Sava refuse toute importation de clé nécessaire, y compris si DNF
+aurait demandé confirmation. Si la transaction DNF échoue, l’installation
+s’arrête avec un diagnostic générique. Fedora utilise DNF5 comme gestionnaire
+par défaut depuis Fedora 41; `--assumeyes` permet à la transaction de répondre
+aux questions sans interaction.
 [Changement Fedora](https://fedoraproject.org/wiki/Changes/SwitchToDnf5),
 [commande d’installation DNF5](https://dnf5.readthedocs.io/en/latest/commands/install.8.html),
 [commande DNF5 repo et sortie JSON](https://dnf5.readthedocs.io/en/stable/commands/repo.8.html),
