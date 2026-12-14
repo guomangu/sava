@@ -602,6 +602,51 @@ class DnfModuleTests(unittest.TestCase):
                     self.assertEqual(code, 20)
                     self.assertFalse(any("--available" in argv or "install" in argv for argv, _kwargs in runner.calls))
 
+    def test_apply_rejects_ambiguous_duplicate_repo_config_before_package_queries(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            trusted_dir = Path(temp_dir) / "trusted-keys"
+            trusted_dir.mkdir()
+            key_path = trusted_dir / "RPM-GPG-KEY-fedora"
+            key_path.write_text("synthetic Fedora public key", encoding="utf-8")
+            valid = self._repo_config("fedora", key_path, release="45")
+            ambiguous_configs = (
+                (
+                    "local and remote gpgkey rows",
+                    valid + "gpgkey: https://keys.example.invalid/RPM-GPG-KEY-fedora\n",
+                ),
+                (
+                    "contradictory pkg_gpgcheck rows",
+                    valid + "pkg_gpgcheck: 0\n",
+                ),
+                (
+                    "duplicate repo header",
+                    valid + '======== "fedora" repository configuration\n',
+                ),
+            )
+
+            for label, config in ambiguous_configs:
+                with self.subTest(setting=label):
+                    runner = self.Runner(
+                        release="45",
+                        configs={"fedora": config},
+                        repo_ids=["fedora"],
+                    )
+
+                    code, _detail = dnf.apply(
+                        {"packages": ["vim-enhanced"], "third_party_repository_ids": []},
+                        self._trusted_context(runner, trusted_dir),
+                    )
+
+                    self.assertEqual(code, 20)
+                    self.assertIn(
+                        ["dnf5", "--dump-repo-config=fedora"],
+                        [argv for argv, _kwargs in runner.calls],
+                    )
+                    self.assertFalse(
+                        any("--available" in argv or "install" in argv for argv, _kwargs in runner.calls),
+                        "ambiguous repository config must fail before package query or installation",
+                    )
+
     def test_apply_dry_run_verifies_repositories_without_package_commands(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             trusted_dir = Path(temp_dir) / "trusted-keys"
