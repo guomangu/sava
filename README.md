@@ -56,6 +56,17 @@ existant. L’import valide le fichier avant de traiter ses modules, crée un
 backup privé avant de remplacer un réglage existant et écrit
 `RESTORE_REPORT.md` avec les états de restauration.
 
+La sortie reste déterministe sur une source inchangée : Sava trie récursivement
+les clés des objets JSON et trie les collections sans ordre (paquets et
+identifiants, par exemple) au moment de leur collecte. Les tableaux de
+configuration conservent leur ordre et leurs doublons, car certains formats
+leur donnent une sémantique; c’est notamment le cas des règles de raccourcis
+VS Code, évaluées de bas en haut. Les entrées `dotfiles` du manifeste sont
+triées par chemin cible. Cette convention suit le principe de
+[RFC 8785 § 3.2.3](https://www.rfc-editor.org/rfc/rfc8785#section-3.2.3) sur
+l’ordre des tableaux; Sava n’implémente pas l’intégralité de cette
+canonicalisation.
+
 Sava ne parcourt pas le dossier personnel récursivement. Les chemins de texte
 sont des allowlists exactes; les chemins machine sont neutralisés par des
 jetons. Les rapports et messages n’affichent ni sortie brute des commandes, ni
