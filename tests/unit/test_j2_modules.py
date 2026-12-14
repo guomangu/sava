@@ -15,6 +15,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from scripts.modules import dotfiles_and_shell, node  # noqa: E402
+from scripts.lib.sanitizer import canonical_json  # noqa: E402
 
 if (PROJECT_ROOT / "scripts" / "modules" / "dnf.py").is_file() and (
     PROJECT_ROOT / "scripts" / "lib" / "gnome_ext_installer.py"
@@ -331,18 +332,20 @@ class DnfModuleTests(unittest.TestCase):
             configs: dict[str, str] | None = None,
             repo_ids: list[str] | None = None,
             available_packages: str = "vim-enhanced\n",
+            userinstalled_packages: str = "vim-enhanced\nkernel-core\nfedora-release\n",
         ) -> None:
             self.release = release
             self.key_path = key_path
             self.configs = configs or {}
             self.repo_ids = repo_ids or ["main", "fedora", "updates", "rpmfusion-free"]
             self.available_packages = available_packages
+            self.userinstalled_packages = userinstalled_packages
             self.calls: list[tuple[list[str], dict[str, object]]] = []
 
         def __call__(self, argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
             self.calls.append((list(argv), dict(kwargs)))
             if argv[1:2] == ["repoquery"] and "--userinstalled" in argv:
-                return subprocess.CompletedProcess(argv, 0, "vim-enhanced\nkernel-core\nfedora-release\n", "")
+                return subprocess.CompletedProcess(argv, 0, self.userinstalled_packages, "")
             if argv[1:4] == ["repo", "list", "--enabled"] and argv[-1:] == ["--json"]:
                 ids = self.repo_ids
                 data = json.dumps([{"repo_id": item, "enabled": True} for item in ids])
@@ -393,6 +396,56 @@ class DnfModuleTests(unittest.TestCase):
                 self.assertIn(["dnf5", "repo", "list", "--enabled", "--json"], commands)
                 self.assertFalse(any(any(argument.startswith("--dump-repo-config=") for argument in call) for call in commands))
                 self.assertFalse(any("/etc/yum.repos.d" in argument for call in commands for argument in call))
+
+    def test_collection_bytes_are_reproducible_across_set_inventory_order(self) -> None:
+        observations = [
+            (
+                ["main", "fedora", "updates", "rpmfusion-free", "copr:copr.fedorainfracloud.org:user:demo"],
+                "zoxide\nripgrep\nvim-enhanced\nripgrep\nkernel-core\n",
+            ),
+            (
+                ["copr:copr.fedorainfracloud.org:user:demo", "rpmfusion-free", "updates", "fedora", "main"],
+                "kernel-core\nripgrep\nvim-enhanced\nzoxide\nzoxide\n",
+            ),
+        ]
+        rendered_manifests: list[str] = []
+
+        for repo_ids, installed_packages in observations:
+            with self.subTest(repo_ids=repo_ids):
+                runner = self.Runner(
+                    release="45",
+                    repo_ids=repo_ids,
+                    userinstalled_packages=installed_packages,
+                )
+                payload, code, detail = dnf.collect(
+                    {
+                        "dnf_command": "dnf5",
+                        "source_fedora_version": "45",
+                        "run_command": runner,
+                    }
+                )
+                self.assertEqual(code, 0, detail)
+                self.assertEqual(payload["packages"], ["ripgrep", "vim-enhanced", "zoxide"])
+                self.assertEqual(
+                    payload["third_party_repository_ids"],
+                    ["copr:copr.fedorainfracloud.org:user:demo", "rpmfusion-free"],
+                )
+                rendered_manifests.append(
+                    canonical_json(
+                        {
+                            "schema_version": 1,
+                            "source": {
+                                "os_family": "Fedora",
+                                "fedora_release": "45",
+                                "arch": "x86_64",
+                            },
+                            "modules": {"dnf": payload},
+                            "dotfiles": [],
+                        }
+                    )
+                )
+
+        self.assertEqual(rendered_manifests[0], rendered_manifests[1])
 
     def test_apply_limits_availability_and_install_to_verified_repositories(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
