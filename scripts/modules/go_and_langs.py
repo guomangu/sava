@@ -142,11 +142,17 @@ def _tool_versions(home: Path | None) -> tuple[set[str], bool, bool]:
                     continue
                 name = _safe_name(fields[0])
                 if name:
+                    if name in output:
+                        continue
+                    if len(output) >= 512:
+                        # The file is bounded by _MAX_CONFIG_BYTES, so keep
+                        # scanning it to distinguish exactly 512 entries from
+                        # an inventory that was actually truncated.
+                        malformed = True
+                        continue
                     output.add(name)
                 else:
                     malformed = True
-                if len(output) >= 512:
-                    break
         return output, malformed, True
     except (OSError, UnicodeError):
         return set(), True, present
@@ -295,13 +301,20 @@ def _go_modules(context: Mapping[str, Any], home: Path | None) -> tuple[list[str
         except OSError:
             incomplete = True
             continue
-        for entry in entries[:256]:
-            seen += 1
-            if seen > 512:
+        candidates: list[os.DirEntry[str]] = []
+        for entry in entries:
+            try:
+                if _safe_name(entry.name) and entry.is_file(follow_symlinks=False):
+                    candidates.append(entry)
+            except OSError:
+                incomplete = True
+        if len(candidates) > 256:
+            incomplete = True
+        for entry in candidates[:256]:
+            if seen >= 512:
                 incomplete = True
                 break
-            if not _safe_name(entry.name) or not entry.is_file(follow_symlinks=False):
-                continue
+            seen += 1
             code, metadata = _run(context, ["go", "version", "-m", entry.path])
             if code != 0:
                 incomplete = True

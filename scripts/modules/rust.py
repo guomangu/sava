@@ -171,8 +171,18 @@ def _inventory(
             incomplete = True
         if default is not None and default not in toolchains:
             toolchains.append(default)
+        ordered_toolchains = sorted(set(toolchains), key=str.casefold)
+        if len(ordered_toolchains) > 64:
+            incomplete = True
+        retained_toolchains = ordered_toolchains[:64]
+        if default is not None and default not in retained_toolchains:
+            # Keep the active default in the bounded manifest. Rust's payload
+            # validator requires it to have a corresponding toolchain record.
+            retained_toolchains = sorted(
+                [*ordered_toolchains[:63], default], key=str.casefold
+            )
         records: list[dict[str, Any]] = []
-        for name in sorted(set(toolchains), key=str.casefold)[:64]:
+        for name in retained_toolchains:
             targets: list[str] = []
             components: list[str] = []
             if target_enabled:
