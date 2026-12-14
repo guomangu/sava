@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -143,9 +144,8 @@ class DotfileReadConsistencyTests(unittest.TestCase):
                 entries, skips = self._collect(home)
 
             self.assertTrue(truncated, "fixture did not truncate the open source inode")
-            self.assertGreaterEqual(len(observed), 2)
-            self.assertEqual(1, len({fd for fd, _signature in observed}))
-            self.assertNotEqual(observed[0][1], observed[-1][1])
+            # The exact-length check rejects this before a post-read fstat.
+            self.assertEqual(1, len(observed))
             self.assertEqual([], entries)
             self._assert_generic_skip(
                 self,
@@ -168,7 +168,7 @@ class DotfileReadConsistencyTests(unittest.TestCase):
             self.assertEqual(_ORIGINAL, entries[0]["content"])
             self.assertEqual(0o644, entries[0]["mode"])
 
-    def test_file_renamed_after_open_returns_complete_old_inode(self) -> None:
+    def test_real_rename_accepts_old_inode_only_when_signature_stays_stable(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             home = Path(temp_dir) / "fixture-home"
             target = self._target(home, _TARGET, _ORIGINAL, 0o600)
@@ -197,6 +197,70 @@ class DotfileReadConsistencyTests(unittest.TestCase):
 
             self.assertTrue(renamed, "fixture did not replace the path after opening the inode")
             self.assertGreaterEqual(len(observed), 2)
+            self.assertEqual(1, len({fd for fd, _signature in observed}))
+            if observed[0][1] == observed[-1][1]:
+                self.assertEqual([], skips)
+                self.assertEqual(1, len(entries))
+                self.assertEqual(_ORIGINAL, entries[0]["content"])
+                self.assertEqual(0o600, entries[0]["mode"])
+            else:
+                self.assertEqual([], entries)
+                self._assert_generic_skip(
+                    self,
+                    home,
+                    skips,
+                    (_ORIGINAL, _RENAMED_CONTENT, _RAW_FAILURE),
+                )
+            self.assertEqual(_RENAMED_CONTENT, target.read_text(encoding="utf-8"))
+
+    def test_rename_with_synthetic_stable_signature_returns_old_inode(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            home = Path(temp_dir) / "fixture-home"
+            target = self._target(home, _TARGET, _ORIGINAL, 0o600)
+            replacement = self._target(home, ".config/replacement.toml", _RENAMED_CONTENT, 0o644)
+            retired = target.with_name("starship.retired.toml")
+            initial = target.stat()
+            identity = (initial.st_dev, initial.st_ino)
+            real_fdopen = os.fdopen
+            real_fstat = os.fstat
+            observed: list[tuple[int, tuple[int, int, int, int, int, int]]] = []
+            renamed = False
+
+            def stable_signature_fstat(fd: int):
+                metadata = real_fstat(fd)
+                if (metadata.st_dev, metadata.st_ino) != identity:
+                    return metadata
+                # Model a filesystem that keeps the signature fields stable
+                # across this rename while preserving the descriptor's inode.
+                stable_metadata = SimpleNamespace(
+                    st_dev=metadata.st_dev,
+                    st_ino=metadata.st_ino,
+                    st_size=metadata.st_size,
+                    st_mode=metadata.st_mode,
+                    st_mtime_ns=metadata.st_mtime_ns,
+                    st_ctime_ns=initial.st_ctime_ns,
+                )
+                observed.append((fd, dotfiles_engine._file_signature(stable_metadata)))
+                return stable_metadata
+
+            def replace_name_after_open(fd: int, mode: str, *args, **kwargs):
+                nonlocal renamed
+                metadata = real_fstat(fd)
+                stream = real_fdopen(fd, mode, *args, **kwargs)
+                if (metadata.st_dev, metadata.st_ino) == identity and not renamed:
+                    target.rename(retired)
+                    replacement.rename(target)
+                    renamed = True
+                return stream
+
+            with (
+                mock.patch.object(dotfiles_engine.os, "fstat", side_effect=stable_signature_fstat),
+                mock.patch.object(dotfiles_engine.os, "fdopen", side_effect=replace_name_after_open),
+            ):
+                entries, skips = self._collect(home)
+
+            self.assertTrue(renamed, "fixture did not replace the path after opening the inode")
+            self.assertEqual(2, len(observed))
             self.assertEqual(1, len({fd for fd, _signature in observed}))
             self.assertEqual(observed[0][1], observed[-1][1])
             self.assertEqual([], skips)
