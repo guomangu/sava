@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import io
 import os
+import shutil
 import stat
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
@@ -13,6 +16,12 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from scripts.lib import orchestrator  # noqa: E402
+
+
+class _FixtureNode:
+    @staticmethod
+    def collect(_context: object) -> tuple[dict[str, list[str]], int, str]:
+        return {"npm": ["typescript"]}, 0, "fixture collection"
 
 
 class ManifestDirfdPublicationTests(unittest.TestCase):
@@ -38,6 +47,33 @@ class ManifestDirfdPublicationTests(unittest.TestCase):
             source_username="fixture-user",
             source_hostname="fixture-host",
         )
+
+    def _fixture_export_paths(self, root: Path) -> tuple[Path, Path, Path]:
+        project = root / "portable"
+        project.mkdir()
+        shutil.copytree(PROJECT_ROOT / "config", project / "config")
+        home = root / "fixture-home"
+        home.mkdir()
+        return project, home, project / "sava-manifest.json"
+
+    def _run_fixture_export(self, project: Path, home: Path, target: Path) -> tuple[int, str]:
+        stderr = io.StringIO()
+        with redirect_stderr(stderr), mock.patch.object(
+            orchestrator, "_load_identity", return_value=("fixture-user", "fixture-host")
+        ):
+            status = orchestrator.run_export(
+                project_root=project,
+                home=home,
+                manifest_path=target,
+                only=["node"],
+                module_registry={"node": _FixtureNode},
+                source_username="fixture-user",
+                source_hostname="fixture-host",
+                source_fedora_version="44",
+                source_arch="x86_64",
+                source_os_family="Fedora",
+            )
+        return status, stderr.getvalue()
 
     def test_publication_creates_or_atomically_replaces_private_manifest(self) -> None:
         for existing in (False, True):
@@ -200,6 +236,106 @@ class ManifestDirfdPublicationTests(unittest.TestCase):
             self.assertIsNotNone(replace_dirfds[0][1])
             self.assertIn((0o700, 0o700), fchmod_modes)
             self.assertIn((0o600, 0o600), fchmod_modes)
+
+    def test_symlinked_parent_component_is_refused_before_staging(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            actual_parent = root / "actual-parent"
+            project = actual_parent / "portable"
+            project.mkdir(parents=True)
+            target = project / "sava-manifest.json"
+            target.write_bytes(b"previous manifest fixture\n")
+            target.chmod(0o600)
+            parent_sentinel = actual_parent / "parent-sentinel"
+            parent_sentinel.write_bytes(b"parent sentinel fixture\n")
+            symlinked_parent = root / "symlinked-parent"
+            symlinked_parent.symlink_to(actual_parent, target_is_directory=True)
+            aliased_target = symlinked_parent / "portable" / "sava-manifest.json"
+            original_manifest = target.read_bytes()
+            original_mode = stat.S_IMODE(target.stat().st_mode)
+
+            real_mkdir = orchestrator.os.mkdir
+            mkdir_calls: list[tuple[str, int | None]] = []
+
+            def tracked_mkdir(path, mode=0o777, *, dir_fd=None):
+                mkdir_calls.append((os.fsdecode(path), dir_fd))
+                return real_mkdir(path, mode, dir_fd=dir_fd)
+
+            supported = set(orchestrator.os.supports_dir_fd)
+            with mock.patch.object(
+                orchestrator.os, "mkdir", side_effect=tracked_mkdir
+            ) as mkdir_mock:
+                supported.add(mkdir_mock)
+                with mock.patch.object(orchestrator.os, "supports_dir_fd", supported):
+                    with self.assertRaises(orchestrator.OrchestratorError) as raised:
+                        self._publish(aliased_target)
+
+            self.assertNotIn(str(actual_parent), str(raised.exception))
+            self.assertTrue(symlinked_parent.is_symlink())
+            self.assertEqual(mkdir_calls, [])
+            self.assertEqual(target.read_bytes(), original_manifest)
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), original_mode)
+            self.assertEqual(parent_sentinel.read_bytes(), b"parent sentinel fixture\n")
+            self.assertEqual(list(project.glob(".sava-stage-*")), [])
+
+    def test_file_fsync_failure_returns_generic_error_and_preserves_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project, home, target = self._fixture_export_paths(Path(temp_dir))
+            target.write_bytes(b"previous manifest fixture\n")
+            target.chmod(0o600)
+            original_manifest = target.read_bytes()
+            original_fstat = orchestrator.os.fstat
+            fsync_file_types: list[bool] = []
+
+            def fail_file_fsync(descriptor: int) -> None:
+                fsync_file_types.append(stat.S_ISREG(original_fstat(descriptor).st_mode))
+                raise OSError("private file fsync fixture failure")
+
+            with mock.patch.object(
+                orchestrator.os, "fsync", side_effect=fail_file_fsync
+            ), mock.patch.object(
+                orchestrator.os, "replace", wraps=orchestrator.os.replace
+            ) as replace_mock:
+                status, diagnostic = self._run_fixture_export(project, home, target)
+
+            self.assertEqual(status, 1)
+            self.assertEqual(fsync_file_types, [True])
+            self.assertIn("manifest could not be staged or published safely", diagnostic)
+            self.assertNotIn("private file fsync fixture failure", diagnostic)
+            self.assertNotIn(str(project), diagnostic)
+            self.assertEqual(replace_mock.call_count, 0)
+            self.assertEqual(target.read_bytes(), original_manifest)
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+            self.assertEqual(list(project.glob(".sava-stage-*")), [])
+
+    def test_directory_fsync_failure_keeps_successful_publication(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project, home, target = self._fixture_export_paths(Path(temp_dir))
+            target.write_bytes(b"previous manifest fixture\n")
+            target.chmod(0o600)
+            original_fsync = orchestrator.os.fsync
+            original_fstat = orchestrator.os.fstat
+            fsync_descriptor_types: list[str] = []
+
+            def fail_directory_fsync(descriptor: int) -> None:
+                mode = original_fstat(descriptor).st_mode
+                if stat.S_ISDIR(mode):
+                    fsync_descriptor_types.append("directory")
+                    raise OSError("private directory fsync fixture failure")
+                fsync_descriptor_types.append("file")
+                original_fsync(descriptor)
+
+            with mock.patch.object(orchestrator.os, "fsync", side_effect=fail_directory_fsync):
+                status, diagnostic = self._run_fixture_export(project, home, target)
+
+            self.assertEqual(status, 0)
+            self.assertEqual(fsync_descriptor_types, ["file", "directory"])
+            self.assertNotIn("private directory fsync fixture failure", diagnostic)
+            self.assertIn("Export terminé.", diagnostic)
+            manifest = orchestrator._parse_manifest(target.read_bytes())
+            self.assertEqual(manifest["modules"]["node"], {"npm": ["typescript"]})
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+            self.assertEqual(list(project.glob(".sava-stage-*")), [])
 
 
 if __name__ == "__main__":
