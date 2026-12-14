@@ -115,6 +115,18 @@ pendant l’exécution et s’applique au total des deux flux : une commande peu
 donc être interrompue lorsque `stdout` et `stderr` dépassent ensemble 2 Mio,
 même si aucun flux ne dépasse seul son ancien contrôle.
 
+Les réponses JSON de commandes locales que Sava interprète (gestionnaires Python,
+mise, DNF5 et npm) sont elles aussi limitées à 2 Mio et 128 conteneurs imbriqués.
+Les clés d’objet dupliquées et les valeurs non JSON `NaN`/`Infinity` sont
+refusées. Seuls les formats historiques en texte peuvent servir de repli quand
+la sortie n’est pas du JSON syntaxiquement valide; un dépassement ou un JSON
+ambigu/invalide rend le module `PARTIAL`, sans exposer la sortie, et les modules
+indépendants continuent. Ces plafonds s’appliquent aux réponses de commandes;
+ils sont distincts des limites de 16 Mio pour le manifeste et le JSON de dotfiles
+décrites plus haut. Ces limites suivent les recommandations de la
+[documentation Python de `json`](https://docs.python.org/3/library/json.html)
+et les limites de taille/profondeur permises par [RFC 8259 §9](https://www.rfc-editor.org/rfc/rfc8259#section-9).
+
 Un mode `--dry-run` ne publie pas de manifeste et n’écrit pas de rapport, même
 si son code est `20`. Pour traiter explicitement un export partiel dans un
 script shell, capturez le code avant de l’interpréter :
