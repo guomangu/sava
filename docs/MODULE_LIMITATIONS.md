@@ -35,12 +35,14 @@ de DNF ne sont pas modifiées. En l’absence de DNF, de privilège non
 interactif ou si la transaction échoue, l’opération s’arrête avec un
 diagnostic générique. `--dry-run` ne lance
 pas DNF : s’il manque Python, il échoue sans rien installer. Un Python présent
-mais inférieur à 3.11 est refusé sans mise à niveau automatique. L’installation
-est limitée aux dépôts officiels exacts `fedora` et `updates` via
-`--repo=fedora,updates`; au moins un de ces dépôts doit être présent et actif.
-Sava ne tente aucun repli sur les dépôts tiers et n’ajoute ni n’autorise
-automatiquement de nouvelle clé tierce. Les contrôles de signature et la
-politique d’import de clés restent ceux de DNF. Dans DNF5, `--assumeyes` répond
+mais inférieur à 3.11 est refusé sans mise à niveau automatique. `install.sh`
+demande d’abord à DNF5 `repo list --json --enabled fedora updates` et valide
+une liste JSON des dépôts activés. La transaction reçoit dans `--repo` seulement
+le sous-ensemble exact présent parmi `fedora` et `updates`; liste JSON invalide
+ou absence de dépôt officiel correspond à un échec fermé. Aucun repli tiers
+n’est tenté. Sava n’ajoute ni n’autorise automatiquement de nouvelle clé
+tierce. Les contrôles de signature et la politique d’import de clés restent
+ceux de DNF. Dans DNF5, `--assumeyes` répond
 automatiquement aux confirmations d’opération, tandis que `auto_import_local_keys`
 est un réglage distinct de la configuration de clés. Sava ne change aucun de
 ces réglages. Si un dépôt officiel ou une clé requise manque, l’installation
@@ -49,6 +51,7 @@ défaut depuis Fedora 41; la commande d’installation de DNF5 accepte
 `--assumeyes` pour éviter toute confirmation.
 [Changement Fedora](https://fedoraproject.org/wiki/Changes/SwitchToDnf5),
 [commande d’installation DNF5](https://dnf5.readthedocs.io/en/latest/commands/install.8.html),
+[commande DNF5 repo et sortie JSON](https://dnf5.readthedocs.io/en/stable/commands/repo.8.html),
 [option DNF5 `--repo`](https://dnf5.readthedocs.io/en/stable/dnf5.8.html),
 [configuration DNF5](https://dnf5.readthedocs.io/en/stable/dnf5.conf.5.html).
 
