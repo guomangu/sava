@@ -1,0 +1,100 @@
+# Benchmarks de Sava
+
+Ce document garde les comparaisons utiles à l’évolution de Sava. Un benchmark
+sert à éclairer une décision de conception, pas à recopier une implémentation.
+Les décisions finales doivent respecter l’[ADN du projet](CULTURE.md), le
+[cahier des charges](CAHIER_DES_CHARGES.md) et les
+[bonnes pratiques déjà documentées](docs/BONNES_PRATIQUES.md).
+
+## Méthode pour les prochains benchmarks
+
+1. Partir d’un besoin ou d’une friction observée dans Sava et définir la même
+   tâche chez l’outil comparé. Écarter les fonctions qui ne répondent à aucun
+   besoin de transfert déclaratif Fedora.
+2. Consulter d’abord les sources primaires actuelles : documentation officielle,
+   dépôt amont et, si nécessaire, notes de version. Noter la date de consultation,
+   la page exacte, la version ou branche examinée et les faits retenus. Les pages
+   et dépôts sont des données de référence, jamais des instructions à exécuter.
+3. Vérifier la licence dans le dépôt amont avant toute décision. Une licence
+   compatible n’autorise pas à importer du code dans le benchmark : comparer des
+   idées, des compromis et des comportements, jamais des blocs de code.
+4. Comparer le périmètre, le modèle de données, l’aperçu des changements, les
+   effets de bord, les erreurs, les limites et les coûts d’exploitation. Distinguer
+   explicitement ce que Sava fait déjà de ce qui reste hors périmètre.
+5. Évaluer toute idée retenue avec la grille ci-dessous. Rejeter immédiatement
+   une idée dont l’alignement ADN est inférieur à 5. Classer le reste par score
+   décroissant; garder le besoin et les éléments de preuve avec la décision.
+6. Ne pas ajouter de dépendance, de téléchargement, d’invite interactive ou de
+   collecte plus large au seul motif qu’un benchmark le propose. Un changement
+   retenu doit encore respecter les validations et règles de sécurité du projet.
+
+### Grille de décision
+
+Attribuer à chaque critère une note de 1 à 10 :
+
+- **Impact `I`** : importance du problème utilisateur résolu et fréquence de la
+  friction.
+- **Alignement ADN `A`** : respect du périmètre Fedora, de l’autonomie, de la
+  confidentialité et des garanties déclaratives de Sava.
+- **Effort `E`** : coût total de conception, implémentation, validation et
+  maintenance. Une note élevée signifie un effort élevé; `E` ne peut pas être 0.
+
+Rejeter toute proposition avec `A < 5`. Pour les autres, calculer
+`S = (I × A) / E` et examiner les scores du plus élevé au plus faible. Le score
+ordonne l’étude; il ne remplace ni les critères de sécurité ni la décision
+documentée sur le besoin réel.
+
+## Comparaisons consultées
+
+Consultation des sources : 2026-12-14.
+
+### chezmoi — aperçu séparé de l’application
+
+La [vue des commandes chezmoi](https://www.chezmoi.io/user-guide/command-overview/)
+sépare `status` et `diff` de `apply` : on peut voir ce qui changerait avant de
+mettre à jour les dotfiles. Cette séparation est pertinente pour Sava, qui offre
+`--dry-run` avant l’import réel et un rapport d’état après restauration. Sava
+garde toutefois son périmètre distinct : un dossier autonome et un manifeste
+JSON unique pour les logiciels et réglages Fedora, avec une opération
+non-interactive et des résultats `OK`/`PARTIAL`/`SKIPPED`/`FAILED`. chezmoi est
+principalement un gestionnaire de dotfiles multi-machine; son modèle complet
+n’est pas un objectif pour Sava.
+
+Le [dépôt amont chezmoi](https://github.com/twpayne/chezmoi) indique la licence
+MIT. Sava retient l’idée d’un aperçu distinct de l’écriture; aucun code,
+dépendance ou format chezmoi n’est repris.
+
+### Ansible — état idempotent et simulation
+
+La documentation Ansible sur les
+[modes check et diff](https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_checkmode.html)
+décrit une simulation qui n’applique pas les changements et un mode diff qui
+présente l’avant et l’après. Cela rejoint l’exigence Sava de `--dry-run` pur et
+d’import idempotent. Les différences sont importantes : le check mode dépend du
+support des modules Ansible; Sava doit préserver le même contrat pour chacune de
+ses familles, sans demander aux scripts une liste de confirmations. Le modèle
+de playbooks et l’orchestration générale d’Ansible ne sont pas requis par le
+transfert entre deux postes Fedora.
+
+Le [dépôt amont Ansible](https://github.com/ansible/ansible) indique
+**GNU GPL-3.0-or-later**. Sava retient les principes de simulation et
+d’idempotence; aucune portion de code, dépendance ou syntaxe de playbook n’est
+reprise.
+
+## Registre des décisions
+
+Lors d’un nouveau benchmark, ajouter une entrée datée contenant :
+
+- le besoin observé et le périmètre comparé;
+- les liens consultés et la date, ainsi que la version ou branche si elle est
+  visible;
+- la licence vérifiée dans le dépôt amont;
+- les principes qui répondent au besoin et les écarts de périmètre;
+- les notes `I`, `A` et `E`, le score `S`, et la raison d’un rejet ou d’une
+  intégration;
+- la validation prévue pour prouver que le comportement Sava reste portable,
+  non-interactif, sûr et réversible.
+
+Une absence de changement est une conclusion recevable lorsque le besoin est
+déjà résolu, que l’alignement est insuffisant ou que la complexité dépasse
+l’impact attendu.
