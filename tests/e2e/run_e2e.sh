@@ -23,6 +23,9 @@ command -v timeout >/dev/null 2>&1 || fail 'coreutils timeout is required to bou
 
 rootless=$(podman info --format '{{.Host.Security.Rootless}}' 2>/dev/null || true)
 [[ $rootless == true ]] || skip 'The E2E requires a working rootless Podman service.'
+if ! timeout --signal=TERM --kill-after=2s 10s podman unshare true >/dev/null 2>&1; then
+    skip 'Rootless Podman cannot create a user namespace.'
+fi
 
 TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/sava-e2e.XXXXXXXX") || fail 'Could not create a private temporary directory.'
 chmod 700 "$TMP_DIR"

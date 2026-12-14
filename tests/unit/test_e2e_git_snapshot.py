@@ -107,11 +107,14 @@ class E2EGitSnapshotTests(unittest.TestCase):
         fake_bin = outside / "fake-bin"
         fake_bin.mkdir()
         trace = outside / "podman-calls.log"
+        e2e_tmp = outside / "e2e-tmp"
+        e2e_tmp.mkdir()
         fake_podman = fake_bin / "podman"
         fake_podman.write_text(
             "#!/bin/sh\n"
             "printf '%s\\n' \"$*\" >> \"$SAVA_PODMAN_TRACE\"\n"
             "if [ \"$1\" = info ]; then printf 'true\\n'; exit 0; fi\n"
+            "if [ \"$1\" = unshare ]; then printf 'fake namespace error\\n' >&2; exit \"${SAVA_PODMAN_UNSHARE_STATUS:-0}\"; fi\n"
             "if [ \"$1\" = pull ]; then exit 42; fi\n"
             "exit 0\n",
             encoding="utf-8",
@@ -122,6 +125,7 @@ class E2EGitSnapshotTests(unittest.TestCase):
             {
                 "PATH": str(fake_bin) + os.pathsep + os.defpath,
                 "SAVA_PODMAN_TRACE": str(trace),
+                "TMPDIR": str(e2e_tmp),
             }
         )
 
@@ -142,6 +146,31 @@ class E2EGitSnapshotTests(unittest.TestCase):
         self.assertFalse(trace.exists(), "dirty runner invoked Podman before refusing")
         untracked.unlink()
 
+        # A Podman binary can report rootless mode while user-namespace
+        # creation still fails. Treat this as a prerequisite skip before any
+        # image pull/build/run, and do not echo Podman's raw diagnostic.
+        environment["SAVA_PODMAN_UNSHARE_STATUS"] = "1"
+        namespace_result = subprocess.run(
+            [str(runner)],
+            cwd=self.root,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(namespace_result.returncode, 77, namespace_result.stderr)
+        self.assertIn("E2E SKIPPED: Rootless Podman cannot create a user namespace.", namespace_result.stderr)
+        self.assertNotIn("fake namespace error", namespace_result.stderr)
+        namespace_calls = trace.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(
+            namespace_calls,
+            ["info --format {{.Host.Security.Rootless}}", "unshare true"],
+        )
+        self.assertEqual(list(e2e_tmp.iterdir()), [], "preflight created E2E temp data before skipping")
+        trace.unlink()
+        environment.pop("SAVA_PODMAN_UNSHARE_STATUS")
+
         # Ordinary generated artifacts remain ignored and do not make a clean
         # source tree fail the guard.
         manifest = self.root / "sava-manifest.json"
@@ -160,7 +189,8 @@ class E2EGitSnapshotTests(unittest.TestCase):
         self.assertEqual(clean_result.returncode, 42, clean_result.stderr)
         calls = trace.read_text(encoding="utf-8").splitlines()
         self.assertEqual(calls[0], "info --format {{.Host.Security.Rootless}}")
-        self.assertEqual(calls[1], "pull registry.fedoraproject.org/fedora:44")
+        self.assertEqual(calls[1], "unshare true")
+        self.assertEqual(calls[2], "pull registry.fedoraproject.org/fedora:44")
 
         # A forced-added artifact exercises the archive exclusion even though
         # normal generated files should stay ignored and untracked.
