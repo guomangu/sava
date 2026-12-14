@@ -102,12 +102,12 @@ cleanup() {
 
     if [[ -e $TMP_DIR || -L $TMP_DIR ]]; then
         if ! rm -rf -- "$TMP_DIR"; then
-            printf 'E2E CLEANUP FAILED: could not remove temporary directory %s.\n' "$TMP_DIR" >&2
+            printf 'E2E CLEANUP FAILED: could not remove temporary directory %s.\n' "${TMP_DIR##*/}" >&2
             cleanup_failed=1
         fi
     fi
     if [[ -e $TMP_DIR || -L $TMP_DIR ]]; then
-        printf 'E2E CLEANUP FAILED: temporary directory %s remains.\n' "$TMP_DIR" >&2
+        printf 'E2E CLEANUP FAILED: temporary directory %s remains.\n' "${TMP_DIR##*/}" >&2
         cleanup_failed=1
     fi
 
