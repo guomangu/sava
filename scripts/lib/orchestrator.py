@@ -83,6 +83,7 @@ MODULE_FILE_NAMES = {
 DEFAULT_MODULE_ORDER = tuple(MODULE_FILE_NAMES)
 STATUS_BY_CODE = {0: "OK", 10: "SKIPPED", 20: "PARTIAL", 1: "FAILED"}
 MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+MAX_MANIFEST_NESTING_DEPTH = 128
 MAX_REPORT_BYTES = 1024 * 1024
 
 
@@ -411,6 +412,35 @@ def _json_no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
+def _validate_manifest_depth(value: Any) -> None:
+    """Reject deeply nested containers before recursive validation/serialization.
+
+    The root object is depth 1. Only JSON objects and arrays add a nesting
+    level; scalar values do not. Iterators keep auxiliary memory bounded by
+    the current nesting depth, even for wide arrays or objects.
+    """
+
+    if not isinstance(value, (dict, list)):
+        return
+
+    def children(container: dict[str, Any] | list[Any]):
+        return container.values() if isinstance(container, dict) else container
+
+    stack = [(iter(children(value)), 1)]
+    while stack:
+        iterator, depth = stack[-1]
+        try:
+            child = next(iterator)
+        except StopIteration:
+            stack.pop()
+            continue
+        if isinstance(child, (dict, list)):
+            child_depth = depth + 1
+            if child_depth > MAX_MANIFEST_NESTING_DEPTH:
+                raise OrchestratorError("manifest exceeds the safe nesting limit")
+            stack.append((iter(children(child)), child_depth))
+
+
 def _parse_manifest(data: bytes) -> dict[str, Any]:
     try:
         text = data.decode("utf-8", errors="strict")
@@ -421,6 +451,10 @@ def _parse_manifest(data: bytes) -> dict[str, Any]:
         )
     except OrchestratorError:
         raise
+    except RecursionError as exc:
+        # The standard JSON decoder can hit Python's recursion limit before
+        # the iterative manifest-depth check gets a parsed value to inspect.
+        raise OrchestratorError("manifest exceeds the safe nesting limit") from exc
     except (UnicodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
         raise OrchestratorError("manifest is not valid UTF-8 JSON") from exc
     if not isinstance(value, dict):
@@ -442,7 +476,11 @@ def _validate_manifest(manifest: Any, sync: dict[str, Any], rules: dict[str, Any
     module_data = manifest["modules"]
     if any(not isinstance(name, str) or name not in order for name in module_data):
         raise OrchestratorError("manifest contains an unsupported module name")
-    findings = audit_manifest(manifest, rules=rules, sync_rules=sync)
+    _validate_manifest_depth(manifest)
+    try:
+        findings = audit_manifest(manifest, rules=rules, sync_rules=sync)
+    except RecursionError as exc:
+        raise OrchestratorError("manifest exceeds the safe nesting limit") from exc
     if findings:
         # Only the rule identifier is printed; finding locations or values are
         # intentionally kept out of this generic import rejection.
@@ -464,6 +502,10 @@ def _load_manifest_file(path: Path, sync: dict[str, Any], rules: dict[str, Any])
         return manifest, order
     except OrchestratorError:
         raise
+    except RecursionError as exc:
+        # Keep any residual recursive validation failure on the same safe
+        # import path; no module has been applied at this point.
+        raise OrchestratorError("manifest exceeds the safe nesting limit") from exc
 
 
 def _atomic_publish_manifest(
@@ -485,16 +527,20 @@ def _atomic_publish_manifest(
     except FileNotFoundError:
         pass
     try:
+        _validate_manifest_depth(manifest)
         canonical = canonical_json(manifest)
     except SanitizationError as exc:
         raise OrchestratorError("manifest could not be serialized safely") from exc
-    findings = audit_manifest(
-        manifest,
-        rules=rules,
-        sync_rules=sync,
-        source_username=source_username,
-        source_hostname=source_hostname,
-    )
+    try:
+        findings = audit_manifest(
+            manifest,
+            rules=rules,
+            sync_rules=sync,
+            source_username=source_username,
+            source_hostname=source_hostname,
+        )
+    except RecursionError as exc:
+        raise OrchestratorError("manifest exceeds the safe nesting limit") from exc
     if findings:
         raise SecurityAbort("manifest security audit failed; no data was published")
 
@@ -511,13 +557,16 @@ def _atomic_publish_manifest(
 
         staged = _parse_manifest(_read_regular_file(stage_file, max_bytes=MAX_MANIFEST_BYTES))
         _validate_manifest(staged, sync, rules)
-        staged_findings = audit_manifest(
-            staged,
-            rules=rules,
-            sync_rules=sync,
-            source_username=source_username,
-            source_hostname=source_hostname,
-        )
+        try:
+            staged_findings = audit_manifest(
+                staged,
+                rules=rules,
+                sync_rules=sync,
+                source_username=source_username,
+                source_hostname=source_hostname,
+            )
+        except RecursionError as exc:
+            raise OrchestratorError("manifest exceeds the safe nesting limit") from exc
         if staged_findings or canonical_json(staged) != canonical:
             raise SecurityAbort("staged manifest failed its security audit")
         os.replace(stage_file, target)
