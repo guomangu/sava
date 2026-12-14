@@ -127,6 +127,12 @@ niveau 1). Ces contrôles et le rejet des clés JSON dupliquées précèdent l�
 récursif et tout appel de module. Un dépassement arrête l’import avec un
 message générique; aucun module, backup ou rapport n’est lancé.
 
+Le rapport d’import est écrit dans un fichier temporaire puis synchronisé
+avant son remplacement atomique. Après `os.replace`, Sava tente de synchroniser
+le dossier au mieux. Si le système de fichiers refuse ce `fsync`, le
+remplacement reste effectué pour l’exécution courante, mais le nom publié du
+rapport peut ne pas survivre à une panne.
+
 La publication du manifeste est ancrée au descripteur du dossier du projet :
 le staging privé (`0700`) et le manifeste (`0600`) sont créés et manipulés par
 des opérations relatives à ces descripteurs. Sava vérifie le manifeste existant

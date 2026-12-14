@@ -22,6 +22,11 @@ le module le permet, entre éléments. Les échecs et détails sont expurgés : 
 sorties brutes, valeurs de configuration, chemins privés et secrets ne sont
 pas consignés.
 
+Le rapport d’import est synchronisé avant son remplacement atomique. Sava
+tente ensuite un `fsync` du dossier, au mieux. Si le système de fichiers refuse
+cette synchronisation, le remplacement reste effectué pour l’exécution
+courante, mais le nom publié du rapport peut ne pas survivre à une panne.
+
 La publication du manifeste utilise un dossier de staging privé (`0700`) et
 un fichier temporaire privé (`0600`), créés et manipulés relativement aux
 descripteurs du dossier du projet et du staging. Le manifeste existant est
