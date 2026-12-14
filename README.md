@@ -186,6 +186,14 @@ trop grand, symbolique ou non régulier est refusé avant son analyse par
 `tomllib`, avec un diagnostic générique et sans poursuivre l’opération à partir
 d’une politique incomplète. Les fichiers de configuration collectés dans le
 dossier personnel conservent leurs contrôles de taille propres à chaque module.
+Tous les TOML lus par Sava ont aussi une profondeur maximale de 128 conteneurs,
+table racine comprise. Une erreur de syntaxe, un document trop profond ou une
+récursion excessive n’expose jamais son contenu : une politique du projet
+invalide est refusée (fail-closed), tandis qu’une configuration utilisateur
+ciblée rend son module `PARTIAL` et laisse les autres modules continuer.
+La limite est une précaution de Sava : la spécification TOML ne fixe pas de
+profondeur maximale. Voir la [documentation Python de `tomllib`](https://docs.python.org/3/library/tomllib.html)
+et les [bonnes pratiques de parsing TOML](docs/BONNES_PRATIQUES.md).
 
 Le parcours de bout en bout se lance depuis la racine du dépôt avec :
 
