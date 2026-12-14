@@ -116,6 +116,41 @@ class DotfileModeConvergenceTests(unittest.TestCase):
             self.assertEqual("UNCHANGED", second[0]["status"])
             self.assertEqual([backups[0]], self._backups(home))
 
+    def test_equal_bytes_with_setuid_bit_converges_to_safe_mode_then_stays_unchanged(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            home = self._home(Path(temp_dir))
+            target = home / _TARGET
+            target.parent.mkdir(parents=True)
+            target.write_text(_SAME_CONTENT, encoding="utf-8")
+            target.chmod(0o4600)
+
+            if not (target.stat().st_mode & stat.S_ISUID):
+                self.skipTest("fixture filesystem does not preserve the set-user-ID bit")
+
+            real_replace = os.replace
+            backups_at_replace: list[list[Path]] = []
+
+            def observe_replace(source, destination, **kwargs):
+                backups_at_replace.append(self._backups(home))
+                return real_replace(source, destination, **kwargs)
+
+            with mock.patch.object(dotfiles_engine.os, "replace", side_effect=observe_replace):
+                first = self._apply(home, mode=0o600)
+
+            self.assertEqual("APPLIED", first[0]["status"])
+            self.assertEqual(_SAME_CONTENT, target.read_text(encoding="utf-8"))
+            self._assert_effective_mode(self, target, 0o600)
+            backups = self._backups(home)
+            self.assertEqual(1, len(backups))
+            self.assertEqual([backups], backups_at_replace)
+            self.assertEqual(_SAME_CONTENT, backups[0].read_text(encoding="utf-8"))
+            self._assert_private_backup_mode(self, backups[0])
+
+            second = self._apply(home, mode=0o600)
+
+            self.assertEqual("UNCHANGED", second[0]["status"])
+            self.assertEqual([backups[0]], self._backups(home))
+
     def test_equal_bytes_with_0600_converges_to_declared_0644(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             home = self._home(Path(temp_dir))
