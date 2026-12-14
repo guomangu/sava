@@ -518,7 +518,35 @@ class DnfModuleTests(unittest.TestCase):
                 [argv for argv, _kwargs in runner.calls],
             )
 
-    def test_apply_requires_explicit_nonempty_fedora_repo_trust_settings(self) -> None:
+    def test_fedora_repo_trust_defaults_and_gpgcheck_aliases(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            trusted_dir = Path(temp_dir) / "trusted-keys"
+            trusted_dir.mkdir()
+            key_path = trusted_dir / "RPM-GPG-KEY-fedora"
+            key_path.write_text("synthetic Fedora public key", encoding="utf-8")
+            valid = self._repo_config("fedora", key_path, release="45")
+            accepted_configs = (
+                ("enabled defaults to true", valid.replace("enabled: 1\n", "", 1)),
+                ("pkg_gpgcheck alone", valid.replace("gpgcheck: 1\n", "", 1)),
+                ("gpgcheck fallback", valid.replace("pkg_gpgcheck: 1\n", "", 1)),
+            )
+
+            for label, config in accepted_configs:
+                with self.subTest(setting=label):
+                    runner = self.Runner(
+                        release="45",
+                        configs={"fedora": config},
+                        repo_ids=["fedora"],
+                    )
+
+                    repos = dnf._verified_fedora_repos(
+                        self._trusted_context(runner, trusted_dir),
+                        "dnf5",
+                    )
+
+                    self.assertEqual(["fedora"], repos)
+
+    def test_apply_requires_nonempty_effective_fedora_repo_trust_settings(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             trusted_dir = Path(temp_dir) / "trusted-keys"
             trusted_dir.mkdir()
@@ -526,12 +554,32 @@ class DnfModuleTests(unittest.TestCase):
             key_path.write_text("synthetic Fedora public key", encoding="utf-8")
             valid = self._repo_config("fedora", key_path, release="45")
             invalid_configs = (
-                ("missing enabled", valid.replace("enabled: 1\n", "", 1)),
+                ("disabled repo", valid.replace("enabled: 1\n", "enabled: 0\n", 1)),
                 ("empty enabled", valid.replace("enabled: 1\n", "enabled: \n", 1)),
-                ("missing gpgcheck", valid.replace("gpgcheck: 1\n", "", 1)),
-                ("empty gpgcheck", valid.replace("gpgcheck: 1\n", "gpgcheck: \n", 1)),
-                ("missing pkg_gpgcheck", valid.replace("pkg_gpgcheck: 1\n", "", 1)),
-                ("empty pkg_gpgcheck", valid.replace("pkg_gpgcheck: 1\n", "pkg_gpgcheck: \n", 1)),
+                (
+                    "both gpg checks missing",
+                    valid.replace("gpgcheck: 1\n", "", 1).replace("pkg_gpgcheck: 1\n", "", 1),
+                ),
+                (
+                    "both gpg checks empty",
+                    valid.replace("gpgcheck: 1\n", "gpgcheck: \n", 1).replace("pkg_gpgcheck: 1\n", "pkg_gpgcheck: \n", 1),
+                ),
+                (
+                    "effective pkg_gpgcheck false",
+                    valid.replace("pkg_gpgcheck: 1\n", "pkg_gpgcheck: 0\n", 1),
+                ),
+                (
+                    "effective fallback gpgcheck false",
+                    valid.replace("pkg_gpgcheck: 1\n", "", 1).replace("gpgcheck: 1\n", "gpgcheck: 0\n", 1),
+                ),
+                (
+                    "effective fallback gpgcheck empty",
+                    valid.replace("pkg_gpgcheck: 1\n", "", 1).replace("gpgcheck: 1\n", "gpgcheck: \n", 1),
+                ),
+                (
+                    "effective pkg_gpgcheck empty",
+                    valid.replace("pkg_gpgcheck: 1\n", "pkg_gpgcheck: \n", 1),
+                ),
             )
 
             for label, config in invalid_configs:
