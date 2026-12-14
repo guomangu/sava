@@ -28,6 +28,7 @@ class InstallBootstrapTests(unittest.TestCase):
         repo_json: str = '[\n  {\n    "id": "fedora",\n    "name": "Fedora",\n    "is_enabled": true\n  },\n  {\n    "id": "updates",\n    "name": "Fedora Updates",\n    "is_enabled": true\n  }\n]',
         repo_exit: int = 0,
         force_root: bool = False,
+        force_nonroot: bool = False,
         arguments: tuple[str, ...] = (),
     ) -> tuple[subprocess.CompletedProcess[str], list[str], Path]:
         temp_dir = tempfile.TemporaryDirectory()
@@ -104,11 +105,18 @@ class InstallBootstrapTests(unittest.TestCase):
         install_text = (PROJECT_ROOT / "install.sh").read_text(encoding="utf-8")
         install_text = install_text.replace("/usr/bin/dnf5", str(fake_bin / "dnf5"))
         install_text = install_text.replace("/usr/bin/dnf", str(fake_bin / "dnf"))
+        if force_root and force_nonroot:
+            raise ValueError("only one privilege branch can be simulated at a time")
         if force_root:
             # Test only: exercise the root control-flow branch in an isolated
             # copy without obtaining real privileges or altering the source.
             install_text = install_text.replace("((EUID != 0))", "((0 != 0))")
             install_text = install_text.replace("((EUID == 0))", "((0 == 0))")
+        elif force_nonroot:
+            # Test only: exercise the sudo control-flow branch in an isolated
+            # copy without changing the process's actual privileges.
+            install_text = install_text.replace("((EUID != 0))", "((0 != 1))")
+            install_text = install_text.replace("((EUID == 0))", "((0 == 1))")
         install_script.write_text(install_text, encoding="utf-8")
         install_script.chmod(0o700)
 
@@ -167,14 +175,43 @@ class InstallBootstrapTests(unittest.TestCase):
         )
 
         self.assertEqual(result.returncode, 1)
-        self.assertIn("Python 3.11+ is required", result.stderr)
+        self.assertIn("dry-run will not install packages", result.stderr)
         self.assertEqual(calls, [])
         self.assertFalse(dnf_trace.exists())
         self.assertNotIn("SENTINEL", result.stdout + result.stderr)
 
-    @unittest.skipUnless(os.geteuid() != 0, "sudo bootstrap branch requires an unprivileged test process")
+    def test_no_sudo_option_skips_all_bootstrap_commands(self) -> None:
+        result, calls, dnf_trace = self._run_install(
+            python_check=None,
+            force_nonroot=True,
+            arguments=("--no-sudo",),
+        )
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Python 3.11+", result.stderr)
+        self.assertEqual(calls, [])
+        self.assertFalse(dnf_trace.exists())
+        self.assertNotIn("SENTINEL", result.stdout + result.stderr)
+
+    def test_no_sudo_option_skips_bootstrap_in_root_control_flow(self) -> None:
+        result, calls, dnf_trace = self._run_install(
+            python_check=None,
+            force_root=True,
+            sudo="missing",
+            arguments=("--no-sudo",),
+        )
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Python 3.11+", result.stderr)
+        self.assertEqual(calls, [])
+        self.assertFalse(dnf_trace.exists())
+        self.assertNotIn("SENTINEL", result.stdout + result.stderr)
+
     def test_missing_python_bootstraps_with_sudo_n_and_dnf5(self) -> None:
-        result, calls, dnf_trace = self._run_install(python_check=None)
+        result, calls, dnf_trace = self._run_install(
+            python_check=None,
+            force_nonroot=True,
+        )
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(calls), 2)
@@ -202,38 +239,37 @@ class InstallBootstrapTests(unittest.TestCase):
         self.assertNotIn("arg=--nogpgcheck", trace)
         self.assertNotIn("SENTINEL", result.stdout + result.stderr)
 
-    @unittest.skipUnless(os.geteuid() != 0, "sudo denial branch requires an unprivileged test process")
     def test_unavailable_noninteractive_sudo_fails_without_dnf(self) -> None:
         result, calls, dnf_trace = self._run_install(
             python_check=None,
             sudo="missing",
+            force_nonroot=True,
         )
 
         self.assertEqual(result.returncode, 1)
-        self.assertIn("Python 3.11+ is required", result.stderr)
+        self.assertIn("non-interactive administrative access is unavailable", result.stderr)
         self.assertEqual(calls, [])
         self.assertFalse(dnf_trace.exists())
         self.assertNotIn("SENTINEL", result.stdout + result.stderr)
 
-    @unittest.skipUnless(os.geteuid() != 0, "sudo failure branch requires an unprivileged test process")
     def test_sudo_failure_is_generic_and_never_reaches_dnf(self) -> None:
         result, calls, dnf_trace = self._run_install(
             python_check=None,
             sudo="failure",
+            force_nonroot=True,
         )
 
         self.assertEqual(result.returncode, 1)
-        self.assertIn("installation", result.stderr.casefold())
-        self.assertIn("without prompting", result.stderr.casefold())
+        self.assertIn("repositories could not be validated", result.stderr.casefold())
         self.assertEqual(calls, ["sudo-failed"])
         self.assertFalse(dnf_trace.exists())
         self.assertNotIn("SENTINEL", result.stdout + result.stderr)
 
-    @unittest.skipUnless(os.geteuid() != 0, "sudo bootstrap branch requires an unprivileged test process")
     def test_dnf5_absent_falls_back_to_dnf_alias(self) -> None:
         result, calls, dnf_trace = self._run_install(
             python_check=None,
             package_managers=("dnf",),
+            force_nonroot=True,
         )
 
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -248,7 +284,6 @@ class InstallBootstrapTests(unittest.TestCase):
             any("gpgcheck" in line.casefold() or "auto_import" in line.casefold() for line in trace)
         )
 
-    @unittest.skipUnless(os.geteuid() != 0, "sudo bootstrap branch requires an unprivileged test process")
     def test_transaction_uses_only_enabled_official_repo_ids(self) -> None:
         cases = (
             (
@@ -265,6 +300,7 @@ class InstallBootstrapTests(unittest.TestCase):
                 result, _calls, dnf_trace = self._run_install(
                     python_check=None,
                     repo_json=repo_json,
+                    force_nonroot=True,
                 )
 
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -274,11 +310,11 @@ class InstallBootstrapTests(unittest.TestCase):
                     [expected_repo, "install", "--assumeyes", "python3"],
                 )
 
-    @unittest.skipUnless(os.geteuid() != 0, "sudo bootstrap branch requires an unprivileged test process")
     def test_no_enabled_fedora_repo_fails_before_transaction(self) -> None:
         result, _calls, dnf_trace = self._run_install(
             python_check=None,
             repo_json='[\n  {\n    "id": "ultramarine",\n    "name": "Ultramarine",\n    "is_enabled": true\n  }\n]',
+            force_nonroot=True,
         )
 
         self.assertEqual(result.returncode, 1)
@@ -288,12 +324,12 @@ class InstallBootstrapTests(unittest.TestCase):
             self.assertNotIn("operation=transaction", trace)
         self.assertNotIn("ultramarine", result.stdout + result.stderr)
 
-    @unittest.skipUnless(os.geteuid() != 0, "sudo bootstrap branch requires an unprivileged test process")
     def test_repository_listing_error_fails_before_transaction(self) -> None:
         result, _calls, dnf_trace = self._run_install(
             python_check=None,
             repo_json="DNF_REPOSITORY_SENTINEL",
             repo_exit=37,
+            force_nonroot=True,
         )
 
         self.assertEqual(result.returncode, 1)
@@ -303,11 +339,11 @@ class InstallBootstrapTests(unittest.TestCase):
             self.assertNotIn("operation=transaction", trace)
         self.assertNotIn("DNF_REPOSITORY_SENTINEL", result.stdout + result.stderr)
 
-    @unittest.skipUnless(os.geteuid() != 0, "sudo bootstrap branch requires an unprivileged test process")
     def test_unexpected_copr_id_in_filtered_listing_fails_closed(self) -> None:
         result, _calls, dnf_trace = self._run_install(
             python_check=None,
             repo_json='[\n  {\n    "id": "copr:third-party/project",\n    "name": "Unexpected COPR",\n    "is_enabled": true\n  }\n]',
+            force_nonroot=True,
         )
 
         self.assertEqual(result.returncode, 1)
@@ -317,11 +353,11 @@ class InstallBootstrapTests(unittest.TestCase):
             self.assertNotIn("operation=transaction", trace)
         self.assertNotIn("third-party", result.stdout + result.stderr)
 
-    @unittest.skipUnless(os.geteuid() != 0, "sudo bootstrap branch requires an unprivileged test process")
     def test_dnf_failure_hides_package_manager_output(self) -> None:
         result, calls, dnf_trace = self._run_install(
             python_check=None,
             dnf_exit=42,
+            force_nonroot=True,
         )
 
         self.assertEqual(result.returncode, 1)
@@ -379,7 +415,7 @@ class InstallBootstrapTests(unittest.TestCase):
         )
 
         self.assertEqual(result.returncode, 1)
-        self.assertIn("Python 3.11+ is required", result.stderr)
+        self.assertIn("no Fedora DNF command is available", result.stderr)
         self.assertEqual(calls, [])
         self.assertFalse(dnf_trace.exists())
         self.assertNotIn("SENTINEL", result.stdout + result.stderr)
