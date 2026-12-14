@@ -85,6 +85,52 @@ class CommandRunnerOutputLimitTests(unittest.TestCase):
             with self.assertRaises(ProcessLookupError):
                 os.kill(child_pid, 0)
 
+    @unittest.skipUnless(sys.platform == "linux" and Path("/proc").is_dir(), "requires Linux procfs")
+    def test_output_overflow_kills_descendant_holding_inherited_pipes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            pid_path = Path(temp_dir) / "descendant.pid"
+            writer_code = "\n".join(
+                (
+                    "import os, time",
+                    "time.sleep(0.1)",
+                    "chunk = b'descendant-sentinel' * 128",
+                    "while True:",
+                    "    os.write(1, chunk)",
+                )
+            )
+            parent_code = "\n".join(
+                (
+                    "import subprocess, sys",
+                    "child = subprocess.Popen([sys.executable, '-c', sys.argv[2]])",
+                    "with open(sys.argv[1], 'w', encoding='ascii') as pid_file:",
+                    "    pid_file.write(str(child.pid))",
+                )
+            )
+            started = time.monotonic()
+            result = self._runner(1024)(self._python(parent_code, str(pid_path), writer_code), timeout=3)
+            elapsed = time.monotonic() - started
+
+            self.assertEqual(result.returncode, 125)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(result.stderr, "")
+            self.assertNotIn("descendant-sentinel", result.stdout + result.stderr)
+            self.assertLess(elapsed, 2.0, "overflow should stop the inherited pipe writer before timeout")
+            self.assertTrue(pid_path.exists(), "parent should record the descendant before it exits")
+            child_pid = int(pid_path.read_text(encoding="ascii"))
+            deadline = time.monotonic() + 2.0
+            child_state: str | None = None
+            while time.monotonic() < deadline:
+                try:
+                    stat = Path(f"/proc/{child_pid}/stat").read_text(encoding="ascii")
+                except FileNotFoundError:
+                    child_state = "absent"
+                    break
+                child_state = stat.rsplit(")", 1)[1].split()[0]
+                if child_state == "Z":
+                    break
+                time.sleep(0.05)
+            self.assertIn(child_state, {"absent", "Z"}, "descendant must be stopped, not running")
+
     def test_timeout_keeps_its_code_and_discards_partial_output(self) -> None:
         code = "import sys, time; print('partial-output', flush=True); time.sleep(10)"
         result = self._runner(1024)(self._python(code), timeout=1)
