@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# Isolated Fedora 44 -> 45 export/import smoke and recovery test.
+set -euo pipefail
+
+skip() {
+    printf 'E2E SKIPPED: %s\n' "$1" >&2
+    exit 77
+}
+
+fail() {
+    printf 'E2E FAILED: %s\n' "$1" >&2
+    exit 1
+}
+
+command -v podman >/dev/null 2>&1 || skip 'Podman is unavailable.'
+command -v git >/dev/null 2>&1 || fail 'Git is required to create a tracked-only build context.'
+command -v python3 >/dev/null 2>&1 || fail 'Python 3 is required to verify the generated manifest.'
+command -v timeout >/dev/null 2>&1 || fail 'coreutils timeout is required to bound container operations.'
+
+rootless=$(podman info --format '{{.Host.Security.Rootless}}' 2>/dev/null || true)
+[[ $rootless == true ]] || skip 'The E2E requires a working rootless Podman service.'
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+PROJECT_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd -P)
+TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/sava-e2e.XXXXXXXX") || fail 'Could not create a private temporary directory.'
+chmod 700 "$TMP_DIR"
+
+RUN_ID=${BASHPID:-$$}
+NAME_PREFIX="sava-e2e-${RUN_ID}"
+SOURCE_CONTAINER="${NAME_PREFIX}-f44"
+TARGET_CONTAINER="${NAME_PREFIX}-f45"
+SOURCE_IMAGE="localhost/${NAME_PREFIX}:f44"
+TARGET_IMAGE="localhost/${NAME_PREFIX}:f45"
+F44_BASE=registry.fedoraproject.org/fedora:44
+F45_BASE=registry.fedoraproject.org/fedora:45
+CONTEXT="$TMP_DIR/context"
+TRANSFER="$TMP_DIR/transfer"
+MANIFEST="$TRANSFER/sava-manifest.json"
+mkdir -p "$CONTEXT" "$TRANSFER"
+
+cleanup() {
+    status=$?
+    trap - EXIT INT TERM
+    podman rm -f "$SOURCE_CONTAINER" "$TARGET_CONTAINER" >/dev/null 2>&1 || true
+    podman image rm -f "$SOURCE_IMAGE" "$TARGET_IMAGE" >/dev/null 2>&1 || true
+    rm -rf -- "$TMP_DIR"
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# A Git archive excludes the real machine's ignored/untracked manifest and
+# every host HOME file. The containers receive only committed project sources.
+git -C "$PROJECT_ROOT" archive --format=tar HEAD | tar -xf - -C "$CONTEXT"
+
+printf 'Pulling the versioned official Fedora base images if needed...\n'
+timeout --signal=TERM --kill-after=15s 10m podman pull "$F44_BASE"
+timeout --signal=TERM --kill-after=15s 10m podman pull "$F45_BASE"
+
+printf 'Building isolated Fedora 44 and Fedora 45 test images...\n'
+timeout --signal=TERM --kill-after=15s 20m podman build \
+    --pull=never --tag "$SOURCE_IMAGE" \
+    --file "$CONTEXT/tests/e2e/Containerfile.f44-source" "$CONTEXT"
+timeout --signal=TERM --kill-after=15s 20m podman build \
+    --pull=never --tag "$TARGET_IMAGE" \
+    --file "$CONTEXT/tests/e2e/Containerfile.f45-target" "$CONTEXT"
+
+podman run --rm --detach --name "$SOURCE_CONTAINER" "$SOURCE_IMAGE" >/dev/null
+podman exec -i "$SOURCE_CONTAINER" /bin/bash -s <<'SOURCE_FIXTURE'
+set -euo pipefail
+mkdir -p "$HOME/.config/zed" "$HOME/.config"
+cat > "$HOME/.config/zed/settings.json" <<'JSON'
+{
+  "theme": "One Dark",
+  "project_directory": "/home/alice/workspace",
+  "tab_size": 2
+}
+JSON
+cat > "$HOME/.config/starship.toml" <<'TOML'
+add_newline = false
+TOML
+SOURCE_FIXTURE
+
+printf 'Running the install-first Fedora 44 export...\n'
+set +e
+podman exec "$SOURCE_CONTAINER" ./export.sh --no-gui --non-interactive >"$TMP_DIR/export.log" 2>&1
+export_status=$?
+set -e
+case $export_status in
+    0|20) ;;
+    *) tail -n 40 "$TMP_DIR/export.log" >&2; fail "Fedora 44 export exited with status $export_status." ;;
+esac
+
+source_os=$(podman exec "$SOURCE_CONTAINER" python3 -c 'from pathlib import Path; d=dict(line.strip().split("=",1) for line in Path("/etc/os-release").read_text().splitlines() if "=" in line); print(d.get("VERSION_ID", "").strip(chr(34)))')
+[[ $source_os == 44 ]] || fail 'The source image did not identify as Fedora 44.'
+source_mode=$(podman exec "$SOURCE_CONTAINER" stat -c '%a' /opt/sava/sava-manifest.json)
+[[ $source_mode == 600 ]] || fail 'The generated source manifest is not mode 0600.'
+podman cp "$SOURCE_CONTAINER:/opt/sava/sava-manifest.json" "$MANIFEST" >/dev/null
+chmod 600 "$MANIFEST"
+
+PYTHONPATH="$PROJECT_ROOT" python3 - "$MANIFEST" "$PROJECT_ROOT" <<'VERIFY_MANIFEST'
+import json
+import sys
+import tomllib
+from pathlib import Path
+
+manifest_path = Path(sys.argv[1])
+project = Path(sys.argv[2])
+raw = manifest_path.read_bytes()
+manifest = json.loads(raw)
+source = manifest.get("source", {})
+assert str(source.get("fedora_release")) == "44", "source release must be Fedora 44"
+assert "alice" not in raw.decode("utf-8"), "source username leaked into manifest"
+assert b"/home/alice" not in raw, "source HOME path was not normalized"
+settings = manifest.get("modules", {}).get("ide_and_editors", {}).get("settings", [])
+zed = next((entry for entry in settings if entry.get("path") == ".config/zed/settings.json"), None)
+assert zed is not None, "portable Zed settings were not included"
+document = json.loads(zed["content"])
+assert document.get("theme") == "One Dark"
+assert document.get("project_directory") == "{{HOME}}/workspace"
+sync = tomllib.loads((project / "config/sync.toml").read_text(encoding="utf-8"))
+sys.path.insert(0, str(project))
+from scripts.lib.sanitizer import audit_manifest, load_rules
+rules = load_rules(project / "config/sanitize-rules.toml")
+assert not audit_manifest(manifest, rules=rules, sync_rules=sync, source_username="alice"), "manifest audit failed"
+VERIFY_MANIFEST
+
+podman run --rm --detach --name "$TARGET_CONTAINER" "$TARGET_IMAGE" >/dev/null
+podman cp "$MANIFEST" "$TARGET_CONTAINER:/opt/sava/sava-manifest.json" >/dev/null
+podman exec --user 0 "$TARGET_CONTAINER" chown bob:bob /opt/sava/sava-manifest.json
+podman exec -i "$TARGET_CONTAINER" /bin/bash -s <<'TARGET_FIXTURE'
+set -euo pipefail
+mkdir -p "$HOME/.config/zed" "$HOME/.config"
+cat > "$HOME/.config/zed/settings.json" <<'JSON'
+{
+  "theme": "Target Original",
+  "target_only": true
+}
+JSON
+TARGET_FIXTURE
+target_original_hash=$(podman exec "$TARGET_CONTAINER" sha256sum /home/bob/.config/zed/settings.json | awk '{print $1}')
+
+printf 'Checking the full Fedora 45 import plan without applying changes...\n'
+set +e
+podman exec "$TARGET_CONTAINER" ./import.sh --dry-run --no-sudo --no-gui >"$TMP_DIR/import-dry-run.log" 2>&1
+dry_run_status=$?
+set -e
+case $dry_run_status in
+    0|20) ;;
+    *) tail -n 40 "$TMP_DIR/import-dry-run.log" >&2; fail "Fedora 45 import dry-run exited with status $dry_run_status." ;;
+esac
+grep -q 'Migration inter-version : Fedora 44 → Fedora 45' "$TMP_DIR/import-dry-run.log" \
+    || fail 'The importer did not identify the Fedora 44 to Fedora 45 migration.'
+podman exec "$TARGET_CONTAINER" test ! -e /opt/sava/RESTORE_REPORT.md \
+    || fail 'The dry-run wrote a restore report.'
+before_dry_hash=$(podman exec "$TARGET_CONTAINER" sha256sum /home/bob/.config/zed/settings.json | awk '{print $1}')
+[[ $before_dry_hash == "$target_original_hash" ]] \
+    || fail 'The dry-run changed the target IDE settings.'
+podman exec "$TARGET_CONTAINER" test ! -e /home/bob/.local/state/sava/backups \
+    || fail 'The dry-run created a backup directory.'
+
+printf 'Applying user settings on Fedora 45 and checking backup/idempotence...\n'
+podman exec "$TARGET_CONTAINER" ./import.sh --no-sudo --no-gui \
+    --only dotfiles_and_shell,ide_and_editors >"$TMP_DIR/import-apply.log" 2>&1 \
+    || { tail -n 40 "$TMP_DIR/import-apply.log" >&2; fail 'Target user-settings import failed.'; }
+podman exec "$TARGET_CONTAINER" python3 - <<'TARGET_VERIFY'
+import json
+from pathlib import Path
+settings = Path.home() / ".config/zed/settings.json"
+data = json.loads(settings.read_text(encoding="utf-8"))
+assert data.get("theme") == "One Dark"
+assert data.get("project_directory") == "/home/bob/workspace"
+assert data.get("tab_size") == 2
+TARGET_VERIFY
+backup_path=$(podman exec "$TARGET_CONTAINER" find /home/bob/.local/state/sava/backups \
+    -type f -path '*/.config/zed/settings.json' -print -quit)
+[[ -n $backup_path ]] || fail 'The previous target IDE settings were not backed up.'
+podman exec "$TARGET_CONTAINER" grep -q 'Target Original' "$backup_path" \
+    || fail 'The backup does not contain the original target setting.'
+first_hash=$(podman exec "$TARGET_CONTAINER" sha256sum /home/bob/.config/zed/settings.json | awk '{print $1}')
+backup_count_before=$(podman exec "$TARGET_CONTAINER" find /home/bob/.local/state/sava/backups \
+    -type f -path '*/.config/zed/settings.json' | wc -l)
+podman exec "$TARGET_CONTAINER" ./import.sh --no-sudo --no-gui \
+    --only dotfiles_and_shell,ide_and_editors >"$TMP_DIR/import-repeat.log" 2>&1 \
+    || { tail -n 40 "$TMP_DIR/import-repeat.log" >&2; fail 'Repeated target import failed.'; }
+second_hash=$(podman exec "$TARGET_CONTAINER" sha256sum /home/bob/.config/zed/settings.json | awk '{print $1}')
+backup_count_after=$(podman exec "$TARGET_CONTAINER" find /home/bob/.local/state/sava/backups \
+    -type f -path '*/.config/zed/settings.json' | wc -l)
+[[ $first_hash == "$second_hash" ]] || fail 'Repeated import changed the already-restored settings.'
+[[ $backup_count_before == "$backup_count_after" ]] || fail 'Repeated import created a duplicate backup.'
+
+printf 'E2E PASS: Fedora 44 export → Fedora 45 import; manifest audit, HOME token, dry-run, backup, idempotence, and cleanup verified.\n'

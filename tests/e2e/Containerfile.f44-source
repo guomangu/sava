@@ -1,0 +1,17 @@
+FROM registry.fedoraproject.org/fedora:44
+
+ARG TEST_USER=alice
+
+RUN dnf5 install -y --setopt=install_weak_deps=False \
+        bash coreutils git python3 shadow-utils \
+    && dnf5 clean all \
+    && useradd --create-home --uid 10001 --user-group "${TEST_USER}" \
+    && install -d -o "${TEST_USER}" -g "${TEST_USER}" /opt/sava \
+    && chown "${TEST_USER}:${TEST_USER}" "/home/${TEST_USER}"
+
+COPY --chown=10001:10001 . /opt/sava/
+
+ENV HOME=/home/alice USER=alice LOGNAME=alice
+USER alice
+WORKDIR /opt/sava
+CMD ["/usr/bin/sleep", "infinity"]
