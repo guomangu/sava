@@ -542,7 +542,14 @@ def _file_signature(metadata: os.stat_result) -> tuple[int, int, int, int, int]:
     )
 
 
-def _read_existing_secure_at(parent_fd: int, name: str, *, max_bytes: int) -> bytes:
+def _read_existing_secure_at(
+    parent_fd: int,
+    name: str,
+    *,
+    max_bytes: int,
+) -> tuple[bytes, int, tuple[int, int, int, int, int]]:
+    """Read a stable regular target and return bytes, mode, and signature."""
+
     flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
     descriptor: int | None = None
     try:
@@ -552,12 +559,22 @@ def _read_existing_secure_at(parent_fd: int, name: str, *, max_bytes: int) -> by
             raise DotfileEngineError("existing target is not a regular file")
         if metadata.st_size > max_bytes:
             raise DotfileEngineError("existing target exceeds the configured size limit")
+        signature = _file_signature(metadata)
+        mode = stat.S_IMODE(metadata.st_mode)
         with os.fdopen(descriptor, "rb", closefd=True) as stream:
             descriptor = None
             data = stream.read(max_bytes + 1)
-        if len(data) > max_bytes:
-            raise DotfileEngineError("existing target exceeds the configured size limit")
-        return data
+            if len(data) > max_bytes:
+                raise DotfileEngineError("existing target exceeds the configured size limit")
+            if len(data) != metadata.st_size:
+                raise DotfileEngineError("existing target changed while being read")
+            after_read = os.fstat(stream.fileno())
+            if (
+                _file_signature(after_read) != signature
+                or stat.S_IMODE(after_read.st_mode) != mode
+            ):
+                raise DotfileEngineError("existing target changed while being read")
+        return data, mode, signature
     except OSError as exc:
         if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
             raise DotfileEngineError("existing target changed to a symlink") from exc
@@ -574,6 +591,7 @@ def _copy_existing_to_backup_at(
     backup_name: str,
     *,
     max_bytes: int,
+    expected_source_signature: tuple[int, int, int, int, int] | None = None,
 ) -> tuple[int, int, int, int, int]:
     """Copy a stable regular file and return its checked source signature.
 
@@ -597,6 +615,8 @@ def _copy_existing_to_backup_at(
         if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > max_bytes:
             raise DotfileEngineError("existing target changed during backup")
         source_signature = _file_signature(metadata)
+        if expected_source_signature is not None and source_signature != expected_source_signature:
+            raise DotfileEngineError("existing target changed before backup")
         backup_fd = os.open(
             backup_name,
             os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0),
@@ -876,8 +896,19 @@ def apply_files(
                 # appeared regular file gets a backup before it is replaced.
                 exists_now = _target_exists_at(parent_fd, name)
                 if exists_now:
-                    current = _read_existing_secure_at(parent_fd, name, max_bytes=max_bytes)
-                    if current == payload:
+                    current, current_mode, current_signature = _read_existing_secure_at(
+                        parent_fd,
+                        name,
+                        max_bytes=max_bytes,
+                    )
+                    if current == payload and current_mode == mode:
+                        target_metadata = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+                        if (
+                            not stat.S_ISREG(target_metadata.st_mode)
+                            or _file_signature(target_metadata) != current_signature
+                            or stat.S_IMODE(target_metadata.st_mode) != current_mode
+                        ):
+                            raise DotfileEngineError("existing target changed before unchanged result")
                         results.append({"path": relative, "status": "UNCHANGED"})
                         continue
 
@@ -902,6 +933,7 @@ def apply_files(
                             backup_parent_fd,
                             name,
                             max_bytes=max_bytes,
+                            expected_source_signature=current_signature,
                         )
                     finally:
                         os.close(backup_parent_fd)
