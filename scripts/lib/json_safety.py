@@ -18,6 +18,10 @@ class JsonSafetyError(ValueError):
     """JSON input could not be read or parsed within Sava's safety limits."""
 
 
+class JsonSyntaxError(JsonSafetyError):
+    """JSON text has invalid syntax and may have a legacy text fallback."""
+
+
 class JsonNestingError(JsonSafetyError):
     """JSON input exceeds the supported container nesting depth."""
 
@@ -152,6 +156,8 @@ def validate_container_depth(value: Any, *, max_containers: int = MAX_JSON_CONTA
 def parse_json_bytes(data: bytes, *, max_containers: int = MAX_JSON_CONTAINERS) -> Any:
     """Decode strict UTF-8 JSON, reject duplicate keys, and enforce depth."""
 
+    if not isinstance(data, bytes):
+        raise JsonSafetyError("JSON input must be bytes")
     try:
         text = data.decode("utf-8", errors="strict")
         value = json.loads(
@@ -165,5 +171,40 @@ def parse_json_bytes(data: bytes, *, max_containers: int = MAX_JSON_CONTAINERS) 
         raise
     except RecursionError as exc:
         raise JsonNestingError("JSON input exceeds the safe nesting limit") from exc
-    except (UnicodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
+    except json.JSONDecodeError as exc:
+        raise JsonSyntaxError("JSON input is not valid JSON") from exc
+    except (UnicodeError, TypeError, ValueError) as exc:
         raise JsonSafetyError("JSON input is not valid UTF-8 JSON") from exc
+
+
+def parse_json_text(
+    text: str,
+    *,
+    max_bytes: int = 2 * 1024 * 1024,
+    max_containers: int = MAX_JSON_CONTAINERS,
+) -> Any:
+    """Parse bounded text JSON using the same strict rules as portable files.
+
+    This is intended for bounded command output. Syntax failures have their
+    own exception type so callers can retain a legacy text-format fallback;
+    duplicate keys, non-finite numbers, invalid UTF-8, and limit violations
+    remain safety errors and must not trigger such a fallback.
+    """
+
+    if not isinstance(text, str):
+        raise JsonSafetyError("JSON input must be text")
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
+        raise JsonSafetyError("JSON size limit is invalid")
+    if isinstance(max_containers, bool) or not isinstance(max_containers, int) or max_containers < 1:
+        raise JsonSafetyError("JSON nesting limit is invalid")
+    # Every Unicode code point occupies at least one UTF-8 byte. This quick
+    # guard avoids encoding a text value that is already larger than the cap.
+    if len(text) > max_bytes:
+        raise JsonSafetyError("JSON input exceeds its size limit")
+    try:
+        data = text.encode("utf-8", errors="strict")
+    except UnicodeError as exc:
+        raise JsonSafetyError("JSON input is not valid UTF-8 text") from exc
+    if len(data) > max_bytes:
+        raise JsonSafetyError("JSON input exceeds its size limit")
+    return parse_json_bytes(data, max_containers=max_containers)
