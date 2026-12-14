@@ -147,6 +147,11 @@ résoudre des versions différentes selon la cible. Les formes non portables ou
 non prises en charge (chemins locaux, références de source ou options de
 backend) rendent le module `PARTIAL`. Les anciens manifestes contenant
 uniquement des noms gardent le comportement historique, qui installe `latest`.
+Ces fichiers sont lus sans suivre de lien symbolique sur aucun composant du
+chemin, avec un plafond de 1 Mio. Un lien, une cible non régulière, un
+dépassement, une erreur de lecture ou l’absence des primitives système
+nécessaires rend le module `PARTIAL` avec un diagnostic générique; une
+configuration facultative absente reste ignorée.
 
 Un mode `--dry-run` ne publie pas de manifeste et n’écrit pas de rapport, même
 si son code est `20`. Pour traiter explicitement un export partiel dans un
