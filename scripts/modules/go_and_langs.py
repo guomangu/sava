@@ -178,23 +178,29 @@ def _read_tool_versions(
                     versions[name] = []
                 else:
                     # Duplicate declarations have manager-specific conflict
-                    # semantics. Keep the first safe declaration and report
-                    # the ambiguity instead of silently choosing one.
+                    # semantics. Invalidate this tool's full request instead
+                    # of silently keeping either declaration.
                     malformed = True
+                    versions[name] = []
                     continue
                 if len(fields) < 2:
                     malformed = True
                     continue
+                tool_versions: list[str] = []
+                tool_bad = False
                 for raw_version in fields[1:]:
-                    if total_requests >= _MAX_CONFIG_VERSION_REQUESTS or len(versions[name]) >= _MAX_VERSIONS_PER_TOOL:
+                    if total_requests >= _MAX_CONFIG_VERSION_REQUESTS or len(tool_versions) >= _MAX_VERSIONS_PER_TOOL:
                         malformed = True
+                        tool_bad = True
                         continue
                     version = _safe_version_request(raw_version)
                     if version is None:
                         malformed = True
+                        tool_bad = True
                         continue
-                    versions[name].append(version)
+                    tool_versions.append(version)
                     total_requests += 1
+                versions[name] = [] if tool_bad else tool_versions
         return output, versions, malformed, True
     except (OSError, UnicodeError):
         return set(), {}, True, present
@@ -250,19 +256,23 @@ def _read_mise_config_tools(
                 malformed = True
                 continue
             requests: list[str] = []
+            tool_bad = False
             for raw_version in raw_requests:
                 if total_requests >= _MAX_CONFIG_VERSION_REQUESTS or len(requests) >= _MAX_VERSIONS_PER_TOOL:
                     malformed = True
+                    tool_bad = True
                     continue
                 version = _safe_version_request(raw_version)
                 if version is None:
                     malformed = True
+                    tool_bad = True
                     continue
                 requests.append(version)
                 total_requests += 1
             if not requests:
                 malformed = True
-            versions[name] = requests
+                tool_bad = True
+            versions[name] = [] if tool_bad else requests
         return names, versions, malformed, True
     except (OSError, TomlSafetyError):
         return set(), {}, True, present
