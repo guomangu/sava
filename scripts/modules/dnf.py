@@ -308,18 +308,6 @@ def _verified_fedora_repos(context: Mapping[str, Any], dnf: str) -> list[str]:
     return sorted(set(trusted))
 
 
-def verified_fedora_repository_ids(context: Mapping[str, Any]) -> list[str]:
-    """Return only currently enabled Fedora repos passing the local-key gate.
-
-    This read-only API is suitable for the installer prerequisite check. An
-    empty list means no DNF transaction using ``-y`` is permitted.
-    """
-    dnf = str(context.get("dnf_command") or "dnf5")
-    if dnf != "dnf5":
-        return []
-    return _verified_fedora_repos(context, dnf)
-
-
 def _repo_metadata_signature_options(
     context: Mapping[str, Any],
     dnf: str,

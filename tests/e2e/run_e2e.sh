@@ -78,6 +78,9 @@ if ! timeout --signal=TERM --kill-after=15s 20m podman build \
 fi
 
 podman run --rm --detach --name "$SOURCE_CONTAINER" "$SOURCE_IMAGE" >/dev/null
+source_git_status=$(podman exec "$SOURCE_CONTAINER" /bin/bash -c \
+    'command -v git >/dev/null 2>&1 && printf present || printf absent')
+[[ $source_git_status == absent ]] || fail 'Git must not be installed in the export/import fixtures.'
 podman exec -i "$SOURCE_CONTAINER" /bin/bash -s <<'SOURCE_FIXTURE'
 set -euo pipefail
 mkdir -p "$HOME/.config/zed" "$HOME/.config"
@@ -138,6 +141,9 @@ assert not audit_manifest(manifest, rules=rules, sync_rules=sync, source_usernam
 VERIFY_MANIFEST
 
 podman run --rm --detach --name "$TARGET_CONTAINER" "$TARGET_IMAGE" >/dev/null
+target_git_status=$(podman exec "$TARGET_CONTAINER" /bin/bash -c \
+    'command -v git >/dev/null 2>&1 && printf present || printf absent')
+[[ $target_git_status == absent ]] || fail 'Git must not be installed in the export/import fixtures.'
 podman cp "$MANIFEST" "$TARGET_CONTAINER:/opt/sava/sava-manifest.json" >/dev/null
 podman exec --user 0 "$TARGET_CONTAINER" chown bob:bob /opt/sava/sava-manifest.json
 podman exec -i "$TARGET_CONTAINER" /bin/bash -s <<'TARGET_FIXTURE'

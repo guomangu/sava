@@ -3,7 +3,7 @@ FROM registry.fedoraproject.org/fedora:44
 ARG TEST_USER=alice
 
 RUN dnf5 install -y --setopt=install_weak_deps=False \
-        bash coreutils git python3 shadow-utils \
+        bash coreutils python3 shadow-utils \
     && dnf5 clean all \
     && useradd --create-home --uid 10001 --user-group "${TEST_USER}" \
     && install -d -o "${TEST_USER}" -g "${TEST_USER}" /opt/sava \
