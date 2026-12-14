@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import io
 import os
+import shutil
 import stat
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
@@ -264,6 +267,98 @@ class RestoreReportDirfdTests(unittest.TestCase):
             self.assertEqual(target.read_bytes(), self.old_report)
             self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
             self._assert_only_entry(project, target.name)
+
+    def test_directory_fsync_failure_after_replace_keeps_import_success(self) -> None:
+        class Node:
+            @staticmethod
+            def apply(_payload: object, _context: object) -> tuple[int, str]:
+                return 0, "fixture apply completed"
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            project = root / "portable"
+            project.mkdir()
+            shutil.copytree(PROJECT_ROOT / "config", project / "config")
+            home = root / "fixture-home"
+            home.mkdir()
+            manifest_path = project / "sava-manifest.json"
+            report_path = project / "RESTORE_REPORT.md"
+            manifest = {
+                "schema_version": 1,
+                "source": {
+                    "os_family": "Fedora",
+                    "fedora_release": "45",
+                    "arch": "x86_64",
+                },
+                "modules": {"node": {"npm": ["typescript"]}},
+                "dotfiles": [],
+            }
+            manifest_path.write_text(
+                orchestrator.canonical_json(manifest),
+                encoding="utf-8",
+            )
+
+            real_fstat = orchestrator.os.fstat
+            real_fsync = orchestrator.os.fsync
+            real_replace = orchestrator.os.replace
+            events: list[str] = []
+            replace_dirfds: list[tuple[int | None, int | None]] = []
+
+            def fsync_file_then_fail_directory(descriptor: int) -> None:
+                mode = real_fstat(descriptor).st_mode
+                if stat.S_ISREG(mode):
+                    real_fsync(descriptor)
+                    events.append("file-fsync-succeeded")
+                    return
+                if stat.S_ISDIR(mode):
+                    events.append("directory-fsync-failed")
+                    raise OSError("private fixture failure during directory fsync")
+                self.fail("unexpected fsync descriptor type")
+
+            def replace_with_event(source, destination, *args, **kwargs):
+                events.append("replace")
+                replace_dirfds.append(
+                    (kwargs.get("src_dir_fd"), kwargs.get("dst_dir_fd"))
+                )
+                return real_replace(source, destination, *args, **kwargs)
+
+            stderr = io.StringIO()
+            with mock.patch.object(
+                orchestrator.os, "fsync", side_effect=fsync_file_then_fail_directory
+            ), mock.patch.object(
+                orchestrator.os, "replace", side_effect=replace_with_event
+            ), redirect_stderr(stderr):
+                status = orchestrator.run_import(
+                    project_root=project,
+                    manifest_path=manifest_path,
+                    report_path=report_path,
+                    home=home,
+                    only=["node"],
+                    no_sudo=True,
+                    module_registry={"node": Node},
+                    target_fedora_version="45",
+                    target_username="fixture-user",
+                    target_hostname="fixture-host",
+                )
+
+            self.assertEqual(status, 0)
+            self.assertEqual(events, ["file-fsync-succeeded", "replace", "directory-fsync-failed"])
+            self.assertEqual(len(replace_dirfds), 1)
+            self.assertIsNotNone(replace_dirfds[0][0])
+            self.assertIsNotNone(replace_dirfds[0][1])
+            self.assertNotIn("private fixture failure", stderr.getvalue())
+            self.assertTrue(report_path.is_file())
+            report = report_path.read_text(encoding="utf-8")
+            self.assertTrue(report.startswith("# Rapport de restauration Sava\n"))
+            self.assertIn("| Module | État | Éléments | Détail expurgé |", report)
+            self.assertIn("| node | OK |", report)
+            self.assertIn("fixture apply completed", report)
+            self.assertIn("Les identifiants, secrets et données privées ne sont pas inclus", report)
+            self.assertEqual(stat.S_IMODE(report_path.stat().st_mode), 0o600)
+            self.assertEqual(
+                {entry.name for entry in project.iterdir()},
+                {"config", manifest_path.name, report_path.name},
+            )
 
 
 if __name__ == "__main__":
