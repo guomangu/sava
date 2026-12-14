@@ -18,6 +18,10 @@ def _executable(path: Path, contents: str) -> None:
 
 
 class InstallBootstrapTests(unittest.TestCase):
+    @staticmethod
+    def _python_arguments(trace: Path) -> list[bytes]:
+        return trace.read_bytes().split(b"\0")[:-1] if trace.exists() else []
+
     def _run_install(
         self,
         *,
@@ -38,12 +42,14 @@ class InstallBootstrapTests(unittest.TestCase):
         fake_bin.mkdir()
         trace = root / "commands.log"
         dnf_trace = root / "dnf.log"
+        python_trace = root / "python.args"
         environment = {
             "PATH": str(fake_bin),
             "HOME": str(root / "fixture-home"),
             "SAVA_FAKE_BIN": str(fake_bin),
             "SAVA_TRACE": str(trace),
             "SAVA_DNF_TRACE": str(dnf_trace),
+            "SAVA_PYTHON_TRACE": str(python_trace),
             "SAVA_DNF_EXIT": str(dnf_exit),
             "SAVA_REPO_JSON": repo_json,
             "SAVA_REPO_EXIT": str(repo_exit),
@@ -53,7 +59,9 @@ class InstallBootstrapTests(unittest.TestCase):
             _executable(
                 fake_bin / "python3",
                 "#!/bin/sh\n"
-                "if [ \"$1\" = '-c' ]; then exit \"${SAVA_PYTHON_CHECK:-0}\"; fi\n"
+                "printf '%s\\0' \"$@\" >> \"$SAVA_PYTHON_TRACE\"\n"
+                "if [ \"$1\" = '-I' ] && [ \"$2\" = '-S' ] && [ \"$3\" = '-c' ]; then "
+                "exit \"${SAVA_PYTHON_CHECK:-0}\"; fi\n"
                 "exit 92\n",
             )
             environment["SAVA_PYTHON_CHECK"] = python_check
@@ -75,7 +83,7 @@ class InstallBootstrapTests(unittest.TestCase):
                 "printf 'DNF_STDOUT_SENTINEL\\n'\n"
                 "printf 'DNF_STDERR_SENTINEL\\n' >&2\n"
                 "if [ \"$SAVA_DNF_EXIT\" -eq 0 ]; then "
-                "printf '#!/bin/sh\\nif [ \\\"$1\\\" = \\\"-c\\\" ]; then exit 0; fi\\nexit 92\\n' > \"$SAVA_FAKE_BIN/python3\"; "
+                "printf '#!/bin/sh\\nif [ \\\"$1\\\" = \\\"-I\\\" ] && [ \\\"$2\\\" = \\\"-S\\\" ] && [ \\\"$3\\\" = \\\"-c\\\" ]; then exit 0; fi\\nexit 92\\n' > \"$SAVA_FAKE_BIN/python3\"; "
                 "/bin/chmod 700 \"$SAVA_FAKE_BIN/python3\"; fi\n"
                 "exit \"$SAVA_DNF_EXIT\"\n",
             )
@@ -159,6 +167,15 @@ class InstallBootstrapTests(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertFalse(dnf_trace.exists())
         self.assertNotIn("DNF_", result.stdout + result.stderr)
+        self.assertEqual(
+            self._python_arguments(dnf_trace.parent / "python.args"),
+            [
+                b"-I",
+                b"-S",
+                b"-c",
+                b"import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)",
+            ],
+        )
 
     def test_old_python_is_rejected_without_package_manager_or_upgrade(self) -> None:
         result, calls, dnf_trace = self._run_install(python_check="1")

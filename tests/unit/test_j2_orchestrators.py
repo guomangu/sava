@@ -190,7 +190,9 @@ class OrchestratorCliTests(unittest.TestCase):
             fake_bin.mkdir()
             command_trace = root / "unexpected-command.log"
             (fake_bin / "python3").write_text(
-                "#!/bin/sh\n[ \"$1\" = '-c' ] && exit 0\nexit 2\n",
+                "#!/bin/sh\n"
+                "[ \"$1\" = '-I' ] && [ \"$2\" = '-S' ] && [ \"$3\" = '-c' ] && exit 0\n"
+                "exit 2\n",
                 encoding="utf-8",
             )
             commands = ["sudo", "dnf5", "id", "rpm", "rpmkeys"]
@@ -245,8 +247,14 @@ class OrchestratorCliTests(unittest.TestCase):
                 order = Path(temp_dir) / "order.log"
                 install_args = Path(temp_dir) / "install.args"
                 python_args = Path(temp_dir) / "python.args"
+                gui_args = Path(temp_dir) / "gui.args"
+                fixture_home = Path(temp_dir) / "home"
+                fixture_home.mkdir()
 
                 shutil.copyfile(PROJECT_ROOT / f"{operation}.sh", root / f"{operation}.sh")
+                portable_lib = root / "scripts" / "lib"
+                portable_lib.mkdir(parents=True)
+                (portable_lib / "orchestrator.py").write_text("# fixture orchestrator\n", encoding="utf-8")
                 (root / "install.sh").write_text(
                     "#!/usr/bin/env bash\nprintf 'install\\n' >> \"$SAVA_ORDER_LOG\"\n"
                     "printf '%s\\0' \"$@\" > \"$SAVA_INSTALL_ARGS\"\n",
@@ -255,6 +263,7 @@ class OrchestratorCliTests(unittest.TestCase):
                 (fake_bin / "python3").write_text(
                     "#!/bin/sh\nprintf 'python\\n' >> \"$SAVA_ORDER_LOG\"\n"
                     "printf '%s\\0' \"$@\" > \"$SAVA_PYTHON_ARGS\"\n"
+                    "printf '%s\\0' \"${DISPLAY-}\" \"${WAYLAND_DISPLAY-}\" \"${DBUS_SESSION_BUS_ADDRESS-}\" > \"$SAVA_GUI_ARGS\"\n"
                     "exit 20\n",
                     encoding="utf-8",
                 )
@@ -267,6 +276,11 @@ class OrchestratorCliTests(unittest.TestCase):
                         "SAVA_ORDER_LOG": str(order),
                         "SAVA_INSTALL_ARGS": str(install_args),
                         "SAVA_PYTHON_ARGS": str(python_args),
+                        "SAVA_GUI_ARGS": str(gui_args),
+                        "HOME": str(fixture_home),
+                        "DISPLAY": ":88",
+                        "WAYLAND_DISPLAY": "wayland-sava-fixture",
+                        "DBUS_SESSION_BUS_ADDRESS": "unix:path=/tmp/sava-fixture-bus",
                     }
                 )
 
@@ -290,8 +304,23 @@ class OrchestratorCliTests(unittest.TestCase):
                 self.assertEqual(order.read_text(encoding="utf-8").splitlines(), ["install", "python"])
                 self.assertEqual(install_args.read_bytes().split(b"\0")[:-1], [b"--dry-run", b"--only", b"node"])
                 forwarded = python_args.read_bytes().split(b"\0")[:-1]
-                self.assertEqual(forwarded[1], operation.encode())
-                self.assertEqual(forwarded[2:], [b"--dry-run", b"--only", b"node"])
+                self.assertEqual(
+                    forwarded,
+                    [
+                        b"-I",
+                        b"-S",
+                        b"-B",
+                        str(portable_lib / "orchestrator.py").encode(),
+                        operation.encode(),
+                        b"--dry-run",
+                        b"--only",
+                        b"node",
+                    ],
+                )
+                self.assertEqual(
+                    gui_args.read_bytes().split(b"\0")[:-1],
+                    [b":88", b"wayland-sava-fixture", b"unix:path=/tmp/sava-fixture-bus"],
+                )
 
 
 class OrchestratorPipelineTests(unittest.TestCase):
