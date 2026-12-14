@@ -127,6 +127,27 @@ niveau 1). Ces contrôles et le rejet des clés JSON dupliquées précèdent l�
 récursif et tout appel de module. Un dépassement arrête l’import avec un
 message générique; aucun module, backup ou rapport n’est lancé.
 
+La publication du manifeste est ancrée au descripteur du dossier du projet :
+le staging privé (`0700`) et le manifeste (`0600`) sont créés et manipulés par
+des opérations relatives à ces descripteurs. Sava vérifie le manifeste existant
+sans suivre un lien symbolique et refuse de remplacer un lien ou un autre type
+de fichier. Le remplacement utilise `os.replace` relatif aux descripteurs; il
+est atomique sur les systèmes POSIX pris en charge. Le fichier existant reste
+intact si la création, l’écriture, la validation ou le remplacement échoue.
+Le `fsync` du dossier et le nettoyage du staging sont effectués au mieux.
+
+Une fois le dossier ouvert, remplacer son chemin visible ne redirige pas la
+publication vers le nouveau chemin : les opérations restent attachées au
+dossier déjà ouvert. Si Python ou le système ne fournit pas les primitives
+relatives aux descripteurs requises, l’export échoue sans revenir aux
+opérations par chemin. Cette garantie ne rend pas l’export transactionnel et
+ne protège pas contre toute modification concurrente du contenu du dossier ou
+contre tout déplacement concurrent de ses entrées. Voir la documentation
+[Python 3.11 sur `os.open`](https://docs.python.org/3.11/library/os.html#os.open),
+les [chemins relatifs aux descripteurs](https://docs.python.org/3.11/library/os.html#paths-relative-to-directory-descriptors),
+[`os.replace`](https://docs.python.org/3.11/library/os.html#os.replace) et
+[`os.supports_dir_fd`](https://docs.python.org/3.11/library/os.html#os.supports_dir_fd).
+
 Chaque réponse du service officiel d’extensions GNOME (compatibilité puis
 archive, si nécessaire) dispose d’un budget total de 60 secondes pour
 l’ouverture et la lecture. L’opener HTTPS officiel recalcule le temps restant

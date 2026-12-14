@@ -22,6 +22,27 @@ le module le permet, entre éléments. Les échecs et détails sont expurgés : 
 sorties brutes, valeurs de configuration, chemins privés et secrets ne sont
 pas consignés.
 
+La publication du manifeste utilise un dossier de staging privé (`0700`) et
+un fichier temporaire privé (`0600`), créés et manipulés relativement aux
+descripteurs du dossier du projet et du staging. Le manifeste existant est
+examiné sans suivre de lien symbolique; seuls les fichiers réguliers peuvent
+être remplacés. `os.replace` effectue le remplacement atomique avec ces
+descripteurs. Une erreur avant le remplacement préserve donc le manifeste
+précédent. La synchronisation du dossier (`fsync`) est au mieux, et le
+nettoyage temporaire n’est pas une transaction du système de fichiers.
+
+Les opérations restent ancrées au dossier ouvert si son chemin est renommé ou
+remplacé pendant l’export : elles ne basculent pas vers un autre dossier à ce
+chemin. Les primitives relatives aux descripteurs varient selon le système;
+si les capacités requises manquent, la publication échoue sans repli vers des
+chemins texte. Cette mesure ne garantit pas la résistance à toute modification
+concurrente dans le dossier déjà ouvert, ni un confinement général face aux
+renommages concurrents de ses entrées. Python documente [`os.open`]
+(https://docs.python.org/3.11/library/os.html#os.open), les [chemins relatifs
+au paramètre `dir_fd`](https://docs.python.org/3.11/library/os.html#paths-relative-to-directory-descriptors),
+[`os.replace`](https://docs.python.org/3.11/library/os.html#os.replace) et
+[`os.supports_dir_fd`](https://docs.python.org/3.11/library/os.html#os.supports_dir_fd).
+
 ## Prérequis et amorçage
 
 Bash 5 et Python 3.11+ sont requis; Sava ne dépend d’aucun paquet Python
