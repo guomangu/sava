@@ -78,14 +78,23 @@ class PartialExportOrchestratorTests(unittest.TestCase):
                 "VERSION_ID": "44",
             }
             stderr = io.StringIO()
-            replacements: list[tuple[Path, Path]] = []
+            replacements: list[tuple[str | bytes, str | bytes, int | None, int | None]] = []
             real_replace = orchestrator.os.replace
 
-            def tracked_replace(source: str | Path, destination: str | Path) -> None:
-                source_path = Path(source)
-                destination_path = Path(destination)
-                replacements.append((source_path, destination_path))
-                real_replace(source, destination)
+            def tracked_replace(
+                source: str | bytes,
+                destination: str | bytes,
+                *,
+                src_dir_fd: int | None = None,
+                dst_dir_fd: int | None = None,
+            ) -> None:
+                replacements.append((source, destination, src_dir_fd, dst_dir_fd))
+                real_replace(
+                    source,
+                    destination,
+                    src_dir_fd=src_dir_fd,
+                    dst_dir_fd=dst_dir_fd,
+                )
 
             with patch.object(orchestrator, "_os_release_values", return_value=metadata), patch.object(
                 orchestrator, "_load_identity", return_value=("fixture-user", "fixture-host")
@@ -117,11 +126,12 @@ class PartialExportOrchestratorTests(unittest.TestCase):
             self.assertEqual(document["modules"]["rust"]["cargo_crates"], ["ripgrep"])
             self.assertNotIn(sentinel, manifest_path.read_text(encoding="utf-8"))
             self.assertEqual(len(replacements), 1)
-            stage, destination = replacements[0]
-            self.assertTrue(stage.parent.name.startswith(".sava-stage-"))
-            self.assertEqual(stage.name, "sava-manifest.json")
-            self.assertEqual(destination, manifest_path)
-            self.assertFalse(stage.exists())
+            stage, destination, source_fd, destination_fd = replacements[0]
+            self.assertEqual(stage, "sava-manifest.json")
+            self.assertEqual(destination, "sava-manifest.json")
+            self.assertIsNotNone(source_fd)
+            self.assertIsNotNone(destination_fd)
+            self.assertNotEqual(source_fd, destination_fd)
             self.assertEqual(list(project.glob(".sava-stage-*")), [])
 
 
