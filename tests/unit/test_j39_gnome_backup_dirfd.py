@@ -142,9 +142,12 @@ class GnomeBackupDirfdTests(unittest.TestCase):
                 return fd
 
             calls: list[list[str]] = []
-            with mock.patch.object(gnome.os, "open", side_effect=swapping_open):
-                with self._install_mock() as install:
-                    code, detail = self._apply(home, calls, backup_root=backup_root)
+            supported_dir_fd = set(os.supports_dir_fd)
+            supported_dir_fd.add(swapping_open)
+            with mock.patch.object(gnome.os, "supports_dir_fd", supported_dir_fd):
+                with mock.patch.object(gnome.os, "open", new=swapping_open):
+                    with self._install_mock() as install:
+                        code, detail = self._apply(home, calls, backup_root=backup_root)
 
             self.assertTrue(swapped, "fixture did not observe opening the gnome directory fd")
             self.assertEqual(code, 0, detail)
@@ -164,7 +167,7 @@ class GnomeBackupDirfdTests(unittest.TestCase):
         self.assertNotIn(str(home), detail)
 
     def test_mkdir_open_write_and_file_fsync_fail_closed_without_partial_backup(self) -> None:
-        failures = ("mkdir", "open", "write", "file fsync")
+        failures = ("mkdir", "open", "fchmod", "write", "file fsync")
         for failure in failures:
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temp_dir:
                 home = Path(temp_dir) / "fixture-home"
@@ -189,9 +192,18 @@ class GnomeBackupDirfdTests(unittest.TestCase):
                             raise OSError(_ERROR_MARKER)
                         return real_open(path, flags, mode, dir_fd=dir_fd)
 
-                    patches.append(mock.patch.object(gnome.os, "open", side_effect=fail_file_open))
+                    supported_dir_fd = set(os.supports_dir_fd)
+                    supported_dir_fd.add(fail_file_open)
+                    patches.extend(
+                        [
+                            mock.patch.object(gnome.os, "supports_dir_fd", supported_dir_fd),
+                            mock.patch.object(gnome.os, "open", new=fail_file_open),
+                        ]
+                    )
                 elif failure == "write":
                     patches.append(mock.patch.object(gnome.os, "write", side_effect=OSError(_ERROR_MARKER)))
+                elif failure == "fchmod":
+                    patches.append(mock.patch.object(gnome.os, "fchmod", side_effect=OSError(_ERROR_MARKER)))
                 else:
                     patches.append(mock.patch.object(gnome.os, "fsync", side_effect=OSError(_ERROR_MARKER)))
 
@@ -238,6 +250,44 @@ class GnomeBackupDirfdTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(backups[0].stat().st_mode), 0o600)
             self.assertEqual(backups[0].read_text(encoding="utf-8"), _DUMP)
             self.assertTrue(any(argv[:2] == ["dconf", "write"] for argv in calls))
+            self.assertEqual(install.call_count, 1)
+
+    def test_backup_creation_does_not_depend_on_file_fstat(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            home = Path(temp_dir) / "fixture-home"
+            home.mkdir(mode=0o700)
+            calls: list[list[str]] = []
+            original_parse = gnome._parse_dconf_payload
+            real_fstat = os.fstat
+            parse_finished = False
+            post_parse_fstat_calls: list[int] = []
+
+            def parse_then_arm(payload: object, context: object) -> list[tuple[str, str]]:
+                nonlocal parse_finished
+                parsed = original_parse(payload, context)
+                parse_finished = True
+                return parsed
+
+            def fail_backup_fstat(fd: int) -> os.stat_result:
+                if parse_finished:
+                    post_parse_fstat_calls.append(fd)
+                    raise OSError(_ERROR_MARKER)
+                return real_fstat(fd)
+
+            with mock.patch.object(gnome, "_parse_dconf_payload", side_effect=parse_then_arm):
+                with mock.patch.object(gnome.os, "fstat", side_effect=fail_backup_fstat):
+                    with self._install_mock() as install:
+                        code, detail = self._apply(home, calls)
+
+            self.assertTrue(parse_finished)
+            self.assertEqual(post_parse_fstat_calls, [])
+            self.assertNotIn(_ERROR_MARKER, detail)
+            self.assertEqual(code, 0, detail)
+
+            backups = self._backup_files(home)
+            self.assertEqual(len(backups), 1)
+            self.assertEqual(backups[0].read_text(encoding="utf-8"), _DUMP)
+            self.assertEqual(stat.S_IMODE(backups[0].stat().st_mode), 0o600)
             self.assertEqual(install.call_count, 1)
 
     def test_missing_dir_fd_capability_fails_closed(self) -> None:
