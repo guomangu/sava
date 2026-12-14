@@ -1,3 +1,5 @@
+> **Archive historique — proposition initiale.** Son architecture et ses comportements sont obsolètes. Ne pas utiliser ce document comme documentation active ni comme contrat du projet. Les écarts avec l’implémentation actuelle sont conservés à titre historique.
+
 # Spécification Technique — `fedora-declarative-sync` (Architecture 100 % Native Fedora)
 
 > **Destinataire :** Agent de développement autonome  

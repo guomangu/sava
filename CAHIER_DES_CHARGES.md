@@ -38,7 +38,7 @@ dry-run restent inchangés. [Python 3.11 `os.open`](https://docs.python.org/3.11
 
 ## Référence détaillée
 
-`sp_cification_technique_fedora_declarative_sync_100_natif.md` définit la couverture fonctionnelle des 14 familles (DNF, Flatpak, GNOME, dotfiles, langages, IDE, conteneurs, outils CLI et extras). Les décisions de ce cahier des charges prévalent en cas de divergence : les points d’entrée s’appellent `export.sh` et `import.sh`, tous deux démarrent par `install.sh`, et l’état portable final est regroupé dans `sava-manifest.json`.
+La [proposition initiale archivée](docs/archive/PROPOSITION_INITIALE_FEDORA_DECLARATIVE_SYNC.md) est conservée comme matériau historique : son architecture, ses comportements et sa couverture ne définissent pas le projet actuel, et les écarts avec l’implémentation sont intentionnellement préservés. Les sources actives du contrat sont ce cahier des charges, le [README](README.md), [MODULE_LIMITATIONS](docs/MODULE_LIMITATIONS.md) et les [bonnes pratiques](docs/BONNES_PRATIQUES.md).
 
 Les choix de conception doivent suivre la recherche documentée dans `docs/BONNES_PRATIQUES.md` : collecte en allowlist, état reproductible, contrôles non interactifs, audit avant écriture, sauvegarde avant remplacement et journalisation sans valeur sensible.
 
