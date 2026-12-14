@@ -138,6 +138,16 @@ voisins des IDs IDE, des spécifications RubyGems et des unités/polices systèm
 signalent également `PARTIAL` en cas de troncature. Voir
 [Limites des modules](docs/MODULE_LIMITATIONS.md).
 
+Pour mise et asdf, le manifeste conserve aussi les demandes de version simples
+déclarées dans `~/.config/mise/config.toml` et `.tool-versions`. Les listes de
+plusieurs versions gardent leur ordre, car la première demande est prioritaire.
+Lors de l’import, Sava tente d’installer les versions portables déclarées;
+`latest` et les préfixes restent des demandes dynamiques et peuvent donc
+résoudre des versions différentes selon la cible. Les formes non portables ou
+non prises en charge (chemins locaux, références de source ou options de
+backend) rendent le module `PARTIAL`. Les anciens manifestes contenant
+uniquement des noms gardent le comportement historique, qui installe `latest`.
+
 Un mode `--dry-run` ne publie pas de manifeste et n’écrit pas de rapport, même
 si son code est `20`. Pour traiter explicitement un export partiel dans un
 script shell, capturez le code avant de l’interpréter :
