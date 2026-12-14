@@ -96,13 +96,35 @@ def make_command_runner(
             timeout = default_timeout
 
         requested = arguments
+        is_mise = Path(arguments[0]).name.casefold() == "mise"
         environment = _command_environment(resolved_home)
+        if is_mise:
+            # Sava parses and applies only its own narrow mise configuration
+            # contract. Never let mise evaluate environment declarations or
+            # hooks from any ambient/global config while Sava is running it.
+            # These fixed child-only values override the caller without
+            # modifying os.environ or affecting other executables.
+            environment["MISE_SAFE"] = "1"
+            environment["MISE_NO_ENV"] = "1"
         if privileged and os.geteuid() != 0:
             if no_sudo:
                 return subprocess.CompletedProcess(requested, 77, "", "")
             if not _sudo_available(environment):
                 return subprocess.CompletedProcess(requested, 77, "", "")
             arguments = ["sudo", "-n", "--", *arguments]
+            if is_mise:
+                # sudo may discard MISE_* variables under env_reset. Supply
+                # these two constant assignments in argv so the mise child
+                # receives them regardless of sudo's environment policy.
+                arguments = [
+                    "sudo",
+                    "-n",
+                    "--",
+                    "env",
+                    "MISE_SAFE=1",
+                    "MISE_NO_ENV=1",
+                    *requested,
+                ]
 
         try:
             return _run_bounded_command(
