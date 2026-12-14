@@ -479,6 +479,10 @@ def _read_mise_lock_versions(
     raw_tools = document.get("tools", {})
     if not isinstance(raw_tools, dict) or len(raw_tools) > _MAX_CONFIG_TOOLS:
         return empty, True, True
+    if not config_names and raw_tools:
+        # A nonempty lock without readable config requests cannot be associated
+        # safely with the installed tool list or migrated as exact pins.
+        return empty, True, True
 
     total_entries = 0
     for name in ordered_names:
@@ -834,9 +838,10 @@ def _inventory(
         )
         if lock_present:
             result["mise_lock_versions"] = lock_versions
-            if config_bad:
-                # The unreadable config cannot associate installed tools with
-                # requests, so keep them lock-aware and prevent latest fallback.
+            if config_bad or (lock_bad and not config_names):
+                # Without usable config requests, keep installed tools
+                # lock-aware and prevent latest fallback without copying
+                # lock-only names.
                 for name in result["mise_tools"]:
                     result["mise_lock_versions"].setdefault(name, [])
             available.add("mise-lock")
