@@ -277,6 +277,130 @@ class E2EGitSnapshotTests(unittest.TestCase):
             "cleanup must skip Podman probes while fixture names are still empty",
         )
 
+    def _assert_runner_redacts_build_failure(self, failing_release: str) -> None:
+        e2e_dir = self.root / "tests" / "e2e"
+        e2e_dir.mkdir(parents=True)
+        for source in (PROJECT_ROOT / "tests" / "e2e" / "run_e2e.sh", SNAPSHOT_CHECK):
+            target = e2e_dir / source.name
+            shutil.copy2(source, target)
+        _git(self.root, "add", "tests/e2e/run_e2e.sh", "tests/e2e/git_snapshot.sh")
+        _git(self.root, "commit", "--quiet", "-m", "fixture E2E runner")
+        runner = e2e_dir / "run_e2e.sh"
+
+        outside = Path(self.temp_dir.name)
+        fake_bin = outside / "fake-bin"
+        fake_bin.mkdir()
+        trace = outside / "podman-calls.log"
+        root_trace = outside / "tmp-roots.log"
+        state = outside / "podman-state"
+        images = state / "images"
+        images.mkdir(parents=True)
+
+        real_tmp_parent = outside / "physical-tmp-root"
+        real_tmp_parent.mkdir()
+        alias_tmp_parent = outside / "logical-[x]-tmp-root"
+        alias_tmp_parent.symlink_to(real_tmp_parent, target_is_directory=True)
+
+        fake_podman = fake_bin / "podman"
+        fake_podman.write_text(
+            "#!/bin/sh\n"
+            "set -eu\n"
+            "printf '%s\\n' \"$*\" >> \"$SAVA_PODMAN_TRACE\"\n"
+            "if [ \"$1\" = info ]; then printf 'true\\n'; exit 0; fi\n"
+            "if [ \"$1\" = unshare ]; then exit 0; fi\n"
+            "if [ \"$1\" = pull ]; then exit 0; fi\n"
+            "if [ \"$1\" = container ] && [ \"$2\" = exists ]; then exit 1; fi\n"
+            "if [ \"$1\" = image ] && [ \"$2\" = exists ]; then\n"
+            "  marker=$(printf '%s' \"$3\" | tr '/:' '__')\n"
+            "  [ -f \"$SAVA_PODMAN_STATE/images/$marker\" ]\n"
+            "  exit $?\n"
+            "fi\n"
+            "if [ \"$1\" = image ] && [ \"$2\" = rm ]; then\n"
+            "  marker=$(printf '%s' \"$4\" | tr '/:' '__')\n"
+            "  rm -f -- \"$SAVA_PODMAN_STATE/images/$marker\"\n"
+            "  exit 0\n"
+            "fi\n"
+            "if [ \"$1\" = build ]; then\n"
+            "  tag=; previous=; context=\n"
+            "  for arg do\n"
+            "    if [ \"$previous\" = tag ]; then tag=$arg; previous=; continue; fi\n"
+            "    if [ \"$arg\" = --tag ]; then previous=tag; fi\n"
+            "    context=$arg\n"
+            "  done\n"
+            "  marker=$(printf '%s' \"$tag\" | tr '/:' '__')\n"
+            "  : > \"$SAVA_PODMAN_STATE/images/$marker\"\n"
+            "  case \"$tag\" in *:f44) image=f44 ;; *:f45) image=f45 ;; *) image=unknown ;; esac\n"
+            "  tmp_root=${context%/context}\n"
+            "  resolved_root=$(readlink -f -- \"$tmp_root\")\n"
+            "  printf '%s\\n%s\\n' \"$tmp_root\" \"$resolved_root\" >> \"$SAVA_TMP_ROOT_TRACE\"\n"
+            "  if [ \"$SAVA_BUILD_FAIL\" = \"$image\" ]; then\n"
+            "    printf 'Synthetic diagnostic: Fedora %s build failed for fixture-package.\\n' \"$image\" >&2\n"
+            "    printf 'temporary build context %s resolves to %s\\n' \"$tmp_root\" \"$resolved_root\" >&2\n"
+            "    exit 42\n"
+            "  fi\n"
+            "  exit 0\n"
+            "fi\n"
+            "exit 91\n",
+            encoding="utf-8",
+        )
+        fake_podman.chmod(0o700)
+
+        environment = os.environ.copy()
+        environment.update(
+            {
+                "PATH": str(fake_bin) + os.pathsep + os.defpath,
+                "SAVA_PODMAN_TRACE": str(trace),
+                "SAVA_PODMAN_STATE": str(state),
+                "SAVA_TMP_ROOT_TRACE": str(root_trace),
+                "SAVA_BUILD_FAIL": failing_release,
+                "TMPDIR": str(alias_tmp_parent),
+            }
+        )
+        result = subprocess.run(
+            [str(runner)],
+            cwd=self.root,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+
+        self.assertEqual(result.returncode, 1, result.stderr)
+        output = result.stdout + result.stderr
+        self.assertIn(f"Synthetic diagnostic: Fedora {failing_release} build failed for fixture-package.", output)
+        self.assertIn("temporary build context <TMP_ROOT> resolves to <TMP_ROOT>", output)
+        self.assertIn(f"Could not build the Fedora {failing_release[-2:]} fixture image.", output)
+        self.assertNotIn("E2E PASS", output)
+
+        traced_roots = root_trace.read_text(encoding="utf-8").splitlines()
+        self.assertGreaterEqual(len(traced_roots), 2)
+        logical_root, resolved_root = traced_roots[-2:]
+        self.assertTrue(logical_root.startswith(str(alias_tmp_parent)))
+        self.assertNotEqual(logical_root, resolved_root, "fixture should exercise a symlinked TMPDIR")
+        self.assertNotIn(str(alias_tmp_parent), output)
+        self.assertNotIn(str(real_tmp_parent), output)
+        self.assertNotIn(logical_root, output)
+        self.assertNotIn(resolved_root, output)
+        self.assertFalse(Path(logical_root).exists(), "EXIT cleanup left the logical TMP root")
+        self.assertFalse(Path(resolved_root).exists(), "EXIT cleanup left the resolved TMP root")
+        self.assertEqual(list(real_tmp_parent.iterdir()), [], "EXIT cleanup left E2E temp data")
+        self.assertEqual(list(images.iterdir()), [], "EXIT cleanup left a temporary build image tag")
+
+        podman_calls = trace.read_text(encoding="utf-8").splitlines()
+        build_calls = [line for line in podman_calls if line.startswith("build ")]
+        expected_builds = 1 if failing_release == "f44" else 2
+        self.assertEqual(len(build_calls), expected_builds)
+        self.assertFalse(any(line.startswith("run ") for line in podman_calls))
+        self.assertTrue(any(line == "pull registry.fedoraproject.org/fedora:44" for line in podman_calls))
+        self.assertTrue(any(line == "pull registry.fedoraproject.org/fedora:45" for line in podman_calls))
+
+    def test_runner_redacts_tmp_roots_on_fedora_44_build_failure(self) -> None:
+        self._assert_runner_redacts_build_failure("f44")
+
+    def test_runner_redacts_tmp_roots_on_fedora_45_build_failure(self) -> None:
+        self._assert_runner_redacts_build_failure("f45")
+
 
 if __name__ == "__main__":
     unittest.main()
