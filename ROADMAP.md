@@ -1,6 +1,6 @@
 # Roadmap Autonome — sava
 
-_Dernière mise à jour : 2026-12-14T02:54:27+01:00_
+_Dernière mise à jour : 2026-12-14T02:58:45+01:00_
 
 - [x] **Jalon 1 — Socle, configuration et sécurité** (`DONE` — 2026-12-13T21:13:05+01:00)
   - Socle intégré : configuration des 14 modules, règles fail-closed, assainisseur de manifestes et moteur de dotfiles avec allowlist, no-follow, backup privé et écriture atomique. Identités source traitées en mémoire vers des jetons, findings expurgés. Validation : 25/25 tests unitaires, bash -n et git diff --check passés; main et 4 worktrees propres. Aucun HOME privé lu ni export réel lancé. ShellCheck absent; élévation sudo indisponible dans cet environnement.
@@ -26,3 +26,5 @@ _Dernière mise à jour : 2026-12-14T02:54:27+01:00_
   - Test de non-régression ajouté : les wrappers export.sh et import.sh appellent install.sh avant le faux python3, transmettent les options intactes et propagent exactement le code partiel 20. Les fixtures temporaires n’exécutent pas l’orchestrateur et ne lisent ni HOME réel ni manifeste. Aucune modification runtime. Validation : ciblé 16/16, suite complète 117/117, bash -n et git diff --check PASS. E2E/UI non pertinents pour les wrappers CLI. Main et quatre worktrees propres, démon arrêté.
 - [x] **Jalon 12 — Précontrôler le namespace Podman du test E2E** (`DONE` — 2026-12-14T02:54:27+01:00)
   - Runner E2E : avant création temporaire, pull/build, un contrôle borné `timeout 10s podman unshare true` distingue Podman rootless affiché mais incapable d'ouvrir un namespace; en cas d'échec, diagnostic générique et SKIPPED/77. Les échecs postérieurs restent FAILED. README explique le prérequis. Fixture faux-Podman vérifie l'absence de pull/build/run, mktemp et sortie brute si le contrôle échoue. Validation : 117/117 tests, fixture ciblée 5/5, bash -n, TOML, diff-check PASS. Exécution du runner réel : SKIPPED/77 plus tôt parce que `podman info` n'a pas indiqué un service rootless fonctionnel; le nouveau test `unshare` n'a pas été atteint, E2E NON EXÉCUTÉ (pas PASS). Dépôt et quatre worktrees propres, démon arrêté.
+- [ ] **Jalon 13 — Préserver l’ordre des tableaux JSON** (`IN_PROGRESS` — 2026-12-14T02:58:45+01:00)
+  - Audit J13 : le canonicaliseur trie et déduplique tous les tableaux, y compris les keybindings VS Code où l’ordre des règles change leur priorité. Objectif : préserver l’ordre sémantique des tableaux JSON tout en gardant les clés objet déterministes et en garantissant le tri/dédoublonnage des seules collections réellement non ordonnées; couvrir IDE keybindings/settings et reproductibilité des collectes.
