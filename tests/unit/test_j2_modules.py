@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 import io
+import warnings
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
@@ -892,6 +893,18 @@ class GnomeExtensionInstallerTests(unittest.TestCase):
         return buffer.getvalue()
 
     @staticmethod
+    def _zip_with_members(uuid: str, members: tuple[tuple[str, str], ...]) -> bytes:
+        buffer = io.BytesIO()
+        document = {"uuid": uuid, "shell-version": ["50"]}
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            with zipfile.ZipFile(buffer, "w") as archive:
+                archive.writestr("metadata.json", json.dumps(document))
+                for name, content in members:
+                    archive.writestr(name, content)
+        return buffer.getvalue()
+
+    @staticmethod
     def _deep_value(depth: int, sentinel: str) -> object:
         value: object = sentinel
         for _ in range(depth):
@@ -1062,6 +1075,68 @@ class GnomeExtensionInstallerTests(unittest.TestCase):
         )
         self.assertEqual(code, 20)
         self.assertEqual(commands, [["gnome-extensions", "info", uuid]])
+
+    def test_rejects_duplicate_ordinary_archive_members_before_installing(self) -> None:
+        uuid = "sample-extension@example.invalid"
+        archive = self._zip_with_members(
+            uuid,
+            (
+                ("extension.js", "first synthetic entry"),
+                ("extension.js", "second synthetic entry"),
+            ),
+        )
+        api_body = json.dumps(
+            {"uuid": uuid, "shell_version_map": {"50": {"pk": 17}}}
+        ).encode("utf-8")
+        opener = self._opener(api_body, archive)
+        commands: list[list[str]] = []
+
+        def command_runner(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            commands.append(list(argv))
+            return subprocess.CompletedProcess(argv, 1, "", "")
+
+        code, detail = gnome_ext_installer.install_extension(
+            uuid,
+            "50.6",
+            command_runner=command_runner,
+            opener=opener,
+        )
+
+        self.assertEqual(code, 20)
+        self.assertEqual(len(opener.urls), 2)
+        self.assertEqual(commands, [["gnome-extensions", "info", uuid]])
+        self.assertNotIn("extension.js", detail)
+
+    def test_rejects_file_directory_archive_member_collision(self) -> None:
+        uuid = "sample-extension@example.invalid"
+        archive = self._zip_with_members(
+            uuid,
+            (
+                ("resources\\icons", "synthetic file entry"),
+                ("resources/icons/", ""),
+            ),
+        )
+        api_body = json.dumps(
+            {"uuid": uuid, "shell_version_map": {"50": {"pk": 17}}}
+        ).encode("utf-8")
+        opener = self._opener(api_body, archive)
+        commands: list[list[str]] = []
+
+        def command_runner(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            commands.append(list(argv))
+            return subprocess.CompletedProcess(argv, 1, "", "")
+
+        code, detail = gnome_ext_installer.install_extension(
+            uuid,
+            "50.6",
+            command_runner=command_runner,
+            opener=opener,
+        )
+
+        self.assertEqual(code, 20)
+        self.assertEqual(len(opener.urls), 2)
+        self.assertEqual(commands, [["gnome-extensions", "info", uuid]])
+        self.assertNotIn("resources", detail)
 
     def test_rejects_deep_api_json_without_downloading_or_installing(self) -> None:
         uuid = "sample-extension@example.invalid"
