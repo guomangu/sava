@@ -70,9 +70,9 @@ if [[ -z $dnf_command ]]; then
     exit 1
 fi
 
+sudo_command=/usr/bin/sudo
 if ((EUID != 0)); then
-    sudo_command=$(type -P sudo 2>/dev/null || true)
-    if [[ -z $sudo_command ]]; then
+    if [[ ! -x $sudo_command ]]; then
         printf 'sava: Python 3.11+ is missing and non-interactive administrative access is unavailable.\n' >&2
         exit 1
     fi
