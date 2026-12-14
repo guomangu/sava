@@ -42,10 +42,10 @@ ajoute un contrôle informatif. Consultez `./export.sh --help` et
 `./import.sh --help` pour les options complètes.
 
 Python 3.11 ou plus récent et Bash 5 sont requis; Sava n’a pas de dépendance
-Python externe. `git` et les outils de chaque écosystème sont facultatifs.
-L’installation d’un prérequis système est tentée uniquement si DNF5 et ses
-dépôts Fedora signés ont été vérifiés sans invite; elle peut être omise si
-`sudo -n` n’est pas disponible.
+Python externe. `install.sh` vérifie uniquement ces prérequis et ne lance pas
+DNF, `sudo` ou l’installation de Git. Si Python est absent ou trop ancien,
+l’opération s’arrête avec une erreur explicite. Git et les outils de chaque
+écosystème restent facultatifs pour l’export et l’import.
 
 ## Manifeste et sécurité
 
@@ -89,9 +89,11 @@ Le parcours de bout en bout se lance depuis la racine du dépôt avec :
 tests/e2e/run_e2e.sh
 ```
 
-Il nécessite Podman en mode rootless et utilise des images Fedora versionnées
-pour le scénario Fedora 44 vers Fedora 45 (`fedora:44` puis `fedora:45`). Le
-runner exige un arbre Git propre avant tout téléchargement ou build : les
+Il nécessite Git et Podman en mode rootless et utilise des images Fedora
+versionnées pour le scénario Fedora 44 vers Fedora 45 (`fedora:44` puis
+`fedora:45`). Le prérequis Git concerne ce runner seulement; `export.sh` et
+`import.sh` n’en ont pas besoin. Le runner exige un arbre Git propre avant tout
+téléchargement ou build : les
 modifications suivies ou non suivies qui ne sont pas ignorées sont refusées
 avec un message générique, tandis que les fichiers ignorés comme le manifeste
 local ne bloquent pas le test. Il capture le hash du commit validé, prépare la
