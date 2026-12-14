@@ -1,4 +1,4 @@
-"""Bounded, duplicate-free JSON input helpers for portable Sava documents."""
+"""Bounded file readers and strict JSON helpers for portable Sava documents."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ _READ_CHUNK_BYTES = 64 * 1024
 
 
 class JsonSafetyError(ValueError):
-    """JSON input could not be read or parsed within Sava's safety limits."""
+    """Input could not be read or parsed within Sava's safety limits."""
 
 
 class JsonSyntaxError(JsonSafetyError):
