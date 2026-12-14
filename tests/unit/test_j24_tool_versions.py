@@ -242,6 +242,59 @@ class DeclaredToolVersionTests(unittest.TestCase):
         self.assertFalse(any("@latest" in arg for call in runner.calls for arg in call))
         self.assertFalse(any(call[:2] == ["mise", "install"] for call in runner.calls))
 
+    def test_system_version_is_preserved_but_never_installed(self) -> None:
+        module = _module()
+        runner = FakeRunner(
+            lambda command: _success(
+                command,
+                "{}" if command[:3] == ["mise", "ls", "--installed"] else "",
+            )
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / "target-home"
+            payload = {
+                "mise_config_tools": ["node"],
+                "mise_config_versions": {"node": ["system"]},
+                "asdf_config_tools": ["ruby"],
+                "asdf_config_versions": {"ruby": ["system"]},
+            }
+
+            code, detail = module.apply(
+                payload,
+                _context(home, {"asdf", "mise"}, runner, dry_run=False),
+            )
+
+        self.assertEqual(code, 0, detail)
+        self.assertFalse(
+            any(
+                call[:2] in (["mise", "install"], ["asdf", "install"])
+                for call in runner.calls
+            )
+        )
+
+    def test_missing_manager_marks_partial_without_install_command(self) -> None:
+        module = _module()
+        runner = FakeRunner(lambda command: _success(command, ""))
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / "target-home"
+            payload = {
+                "mise_config_tools": ["node"],
+                "mise_config_versions": {"node": ["22.14.0"]},
+            }
+
+            code, detail = module.apply(
+                payload,
+                _context(home, {"asdf"}, runner, dry_run=False),
+            )
+
+        self.assertEqual(code, 20, detail)
+        self.assertFalse(
+            any(
+                call[:2] in (["mise", "install"], ["asdf", "install"])
+                for call in runner.calls
+            )
+        )
+
     def test_dry_run_never_executes_version_install_commands(self) -> None:
         module = _module()
         runner = FakeRunner(
