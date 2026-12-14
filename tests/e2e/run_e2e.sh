@@ -28,6 +28,7 @@ if ! timeout --signal=TERM --kill-after=2s 10s podman unshare true >/dev/null 2>
 fi
 
 TMP_DIR=
+TMP_DIR_RESOLVED=
 RUN_ID=
 NAME_PREFIX=
 SOURCE_CONTAINER=
@@ -37,6 +38,35 @@ TARGET_IMAGE=
 CONTEXT=
 TRANSFER=
 MANIFEST=
+
+redact_temporary_roots() {
+    local text=$1
+
+    # Replace the longer spelling first so a root that contains the other
+    # spelling cannot leave a suffix of the resolved path visible.
+    if [[ -n $TMP_DIR_RESOLVED && $TMP_DIR_RESOLVED != "$TMP_DIR" ]]; then
+        if ((${#TMP_DIR_RESOLVED} >= ${#TMP_DIR})); then
+            text=${text//"$TMP_DIR_RESOLVED"/'<TMP_ROOT>'}
+            text=${text//"$TMP_DIR"/'<TMP_ROOT>'}
+        else
+            text=${text//"$TMP_DIR"/'<TMP_ROOT>'}
+            text=${text//"$TMP_DIR_RESOLVED"/'<TMP_ROOT>'}
+        fi
+    else
+        text=${text//"$TMP_DIR"/'<TMP_ROOT>'}
+    fi
+    printf '%s\n' "$text"
+}
+
+print_redacted_build_log_tail() {
+    local log_file=$1
+    local log_tail
+    if ! log_tail=$(tail -n 50 -- "$log_file" 2>/dev/null); then
+        printf 'Build log tail is unavailable.\n'
+        return 1
+    fi
+    redact_temporary_roots "$log_tail"
+}
 
 cleanup() {
     status=$?
@@ -120,6 +150,8 @@ TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/sava-e2e.XXXXXXXX") || fail 'Could not crea
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+TMP_DIR_RESOLVED=$(CDPATH= cd -- "$TMP_DIR" 2>/dev/null && pwd -P) \
+    || fail 'Could not resolve the private temporary directory.'
 
 chmod 700 "$TMP_DIR"
 
@@ -150,14 +182,14 @@ if ! timeout --signal=TERM --kill-after=15s 20m podman build \
     --pull=never --tag "$SOURCE_IMAGE" \
     --file "$CONTEXT/tests/e2e/Containerfile.f44-source" "$CONTEXT" \
     >"$TMP_DIR/build-f44.log" 2>&1; then
-    tail -n 50 "$TMP_DIR/build-f44.log" >&2
+    print_redacted_build_log_tail "$TMP_DIR/build-f44.log" >&2 || true
     fail 'Could not build the Fedora 44 fixture image.'
 fi
 if ! timeout --signal=TERM --kill-after=15s 20m podman build \
     --pull=never --tag "$TARGET_IMAGE" \
     --file "$CONTEXT/tests/e2e/Containerfile.f45-target" "$CONTEXT" \
     >"$TMP_DIR/build-f45.log" 2>&1; then
-    tail -n 50 "$TMP_DIR/build-f45.log" >&2
+    print_redacted_build_log_tail "$TMP_DIR/build-f45.log" >&2 || true
     fail 'Could not build the Fedora 45 fixture image.'
 fi
 
