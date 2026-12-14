@@ -7,7 +7,6 @@ import getpass
 import os
 import re
 import socket
-import stat
 import subprocess
 import sys
 import time
@@ -305,7 +304,6 @@ def _private_backup_dirfd_supported() -> bool:
         all(function in getattr(os, "supports_dir_fd", set()) for function in required)
         and os.stat in getattr(os, "supports_follow_symlinks", set())
         and callable(getattr(os, "fchmod", None))
-        and callable(getattr(os, "fstat", None))
         and callable(getattr(os, "fsync", None))
         and callable(getattr(os, "write", None))
     )
@@ -422,7 +420,6 @@ def _save_private_backup(context: Mapping[str, Any], contents: str) -> bool:
     target_dir_fd: int | None = None
     file_fd: int | None = None
     filename = f"dconf-before-{time.time_ns()}.ini"
-    created_identity: tuple[int, int] | None = None
     created = False
     complete = False
     try:
@@ -448,10 +445,6 @@ def _save_private_backup(context: Mapping[str, Any], contents: str) -> bool:
         )
         file_fd = os.open(filename, flags, 0o600, dir_fd=target_dir_fd)
         created = True
-        metadata = os.fstat(file_fd)
-        if not stat.S_ISREG(metadata.st_mode):
-            raise OSError("backup target is not a regular file")
-        created_identity = (metadata.st_dev, metadata.st_ino)
         os.fchmod(file_fd, 0o600)
 
         offset = 0
@@ -477,9 +470,9 @@ def _save_private_backup(context: Mapping[str, Any], contents: str) -> bool:
     finally:
         if created and not complete and target_dir_fd is not None:
             try:
-                current = os.stat(filename, dir_fd=target_dir_fd, follow_symlinks=False)
-                if created_identity == (current.st_dev, current.st_ino):
-                    os.unlink(filename, dir_fd=target_dir_fd)
+                # O_EXCL created this entry inside the already-open private
+                # directory. Cleanup stays confined to that exact dirfd.
+                os.unlink(filename, dir_fd=target_dir_fd)
             except OSError:
                 pass
         if file_fd is not None:
