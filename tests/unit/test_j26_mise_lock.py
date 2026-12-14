@@ -235,6 +235,57 @@ class MiseLockTests(unittest.TestCase):
         self.assertEqual(code, 20, detail)
         self.assertEqual(payload["mise_lock_versions"], {"node": []})
 
+    def test_system_request_needs_no_lock_entry_in_v0_or_v1(self) -> None:
+        module = _module()
+        cases = (
+            ("format 0", ""),
+            ("format 1", "lockfile_version = 1\n"),
+        )
+        for label, lock in cases:
+            with self.subTest(format=label), tempfile.TemporaryDirectory() as temp_dir:
+                home = Path(temp_dir) / "fixture-home"
+                _write_config(home, "[tools]\nnode = 'system'\n")
+                _write_lock(home, lock)
+
+                payload, code, detail = module.collect(_context(home))
+
+                self.assertEqual(code, 0, detail)
+                self.assertEqual(payload["mise_lock_versions"], {"node": ["system"]})
+
+    def test_system_and_exact_lock_request_preserve_order_and_install_only_exact(self) -> None:
+        module = _module()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            home = Path(temp_dir) / "fixture-home"
+            _write_config(home, "[tools]\nnode = ['system', '22']\n")
+            _write_lock(home, _lock_v1(_record("22.14.0", ["22"])))
+
+            payload, code, detail = module.collect(_context(home))
+            apply_runner = FakeRunner()
+            apply_code, _apply_detail = module.apply(payload, _context(home, apply_runner))
+
+        self.assertEqual(code, 0, detail)
+        self.assertEqual(payload["mise_lock_versions"], {"node": ["system", "22.14.0"]})
+        self.assertEqual(apply_code, 0)
+        mise_installs = [call for call in apply_runner.calls if call[:2] == ["mise", "install"]]
+        self.assertEqual(mise_installs, [["mise", "install", "node@22.14.0"]])
+
+    def test_unmatched_exact_lock_request_invalidates_system_and_exact_versions_atomically(self) -> None:
+        module = _module()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            home = Path(temp_dir) / "fixture-home"
+            _write_config(home, "[tools]\nnode = ['system', '22', '20']\n")
+            _write_lock(home, _lock_v1(_record("22.14.0", ["22"])))
+
+            payload, code, detail = module.collect(_context(home))
+            apply_runner = FakeRunner()
+            apply_code, _apply_detail = module.apply(payload, _context(home, apply_runner))
+
+        self.assertEqual(code, 20, detail)
+        self.assertEqual(payload["mise_lock_versions"], {"node": []})
+        self.assertEqual(apply_code, 20)
+        mise_installs = [call for call in apply_runner.calls if call[:2] == ["mise", "install"]]
+        self.assertEqual(mise_installs, [])
+
     def test_unmatched_and_duplicate_specifiers_fail_closed_per_tool(self) -> None:
         module = _module()
         cases = (
