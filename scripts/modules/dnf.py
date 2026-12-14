@@ -245,10 +245,11 @@ def _trusted_local_gpgkeys(config: Mapping[str, str], context: Mapping[str, Any]
 def _repo_config(context: Mapping[str, Any], dnf: str, repo_id: str) -> dict[str, str] | None:
     """Read DNF5's effective config for one repo without reading repo files.
 
-    DNF5 emits a repository-specific header followed by ``key: value`` or
-    ``key = value`` rows. Some versions include a colon after ``configuration``
-    before the closing equals signs. Requiring the header to name the requested
-    ID is important: a global ``[main]`` section must never be treated as a repo.
+    DNF5 emits a repository-specific header followed by ``key: value``,
+    ``key = value``, or bare option-name rows. Some versions include a colon
+    after ``configuration`` before the closing equals signs. Requiring the
+    header to name the requested ID is important: a global ``[main]`` section
+    must never be treated as a repo.
     """
     if not _REPO_RE.fullmatch(repo_id):
         return None
@@ -260,6 +261,7 @@ def _repo_config(context: Mapping[str, Any], dnf: str, repo_id: str) -> dict[str
         re.IGNORECASE,
     )
     value_re = re.compile(r"^\s*(?P<key>[A-Za-z][A-Za-z0-9_.-]*)\s*[:=]\s*(?P<value>.*?)\s*$")
+    bare_key_re = re.compile(r"^\s*(?P<key>[A-Za-z][A-Za-z0-9_.-]*)\s*$")
     saw_header = False
     values: dict[str, str] = {}
     for line in result.stdout.splitlines():
@@ -275,12 +277,17 @@ def _repo_config(context: Mapping[str, Any], dnf: str, repo_id: str) -> dict[str
             # DNF5 must identify the exact effective repo before its values.
             return None
         match = value_re.fullmatch(line)
-        if match is None:
-            # Unknown continuation/format: fail closed rather than accidentally
-            # accepting incomplete GPG or endpoint settings.
-            return None
-        key = match.group("key").casefold()
-        value = match.group("value").strip()
+        if match is not None:
+            key = match.group("key").casefold()
+            value = match.group("value").strip()
+        else:
+            bare_key = bare_key_re.fullmatch(line)
+            if bare_key is None:
+                # Unknown continuation/format: fail closed rather than accidentally
+                # accepting incomplete GPG or endpoint settings.
+                return None
+            key = bare_key.group("key").casefold()
+            value = ""
         if key in values:
             # Repeated keys could otherwise hide a remote gpgkey behind a local
             # one, or make the effective setting ambiguous.
@@ -300,10 +307,11 @@ def _verified_fedora_repos(context: Mapping[str, Any], dnf: str) -> list[str]:
         config = _repo_config(context, dnf, repo_id)
         if not config:
             continue
-        if not _config_boolean(config, "enabled", True):
+        if not _config_boolean(config, "enabled"):
             continue
-        package_gpgcheck = config.get("pkg_gpgcheck", config.get("gpgcheck"))
-        if not _config_boolean({"check": package_gpgcheck or ""}, "check"):
+        if not _config_boolean(config, "gpgcheck"):
+            continue
+        if not _config_boolean(config, "pkg_gpgcheck"):
             continue
         urls = _config_urls(config)
         if not urls or not all(_is_fedora_https_url(url) for url in urls):
