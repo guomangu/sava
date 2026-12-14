@@ -245,9 +245,10 @@ def _trusted_local_gpgkeys(config: Mapping[str, str], context: Mapping[str, Any]
 def _repo_config(context: Mapping[str, Any], dnf: str, repo_id: str) -> dict[str, str] | None:
     """Read DNF5's effective config for one repo without reading repo files.
 
-    DNF5 currently emits a repository-specific header followed by ``key: value``
-    or ``key = value`` rows.  Requiring the header to name the requested ID is
-    important: a global ``[main]`` section must never be treated as a repo.
+    DNF5 emits a repository-specific header followed by ``key: value`` or
+    ``key = value`` rows. Some versions include a colon after ``configuration``
+    before the closing equals signs. Requiring the header to name the requested
+    ID is important: a global ``[main]`` section must never be treated as a repo.
     """
     if not _REPO_RE.fullmatch(repo_id):
         return None
@@ -255,7 +256,7 @@ def _repo_config(context: Mapping[str, Any], dnf: str, repo_id: str) -> dict[str
     if result.returncode != 0 or len(result.stdout.encode("utf-8")) > 1_000_000:
         return None
     header_re = re.compile(
-        r'^\s*=+\s*["\'](?P<repo>[A-Za-z0-9][A-Za-z0-9._:-]{0,127})["\']\s+repository configuration\s*=*\s*$',
+        r'^\s*=+\s*["\'](?P<repo>[A-Za-z0-9][A-Za-z0-9._:-]{0,127})["\']\s+repository configuration:?\s*=*\s*$',
         re.IGNORECASE,
     )
     value_re = re.compile(r"^\s*(?P<key>[A-Za-z][A-Za-z0-9_.-]*)\s*[:=]\s*(?P<value>.*?)\s*$")
