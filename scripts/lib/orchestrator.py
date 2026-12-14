@@ -27,7 +27,6 @@ import shutil
 import socket
 import stat
 import sys
-import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -947,32 +946,141 @@ def _report_text(records: Sequence[ModuleRecord], *, source_release: str, target
 
 
 def _atomic_write_report(path: Path, text: str) -> None:
-    parent = path.parent
-    parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if path.exists() or path.is_symlink():
-        metadata = path.lstat()
-        if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISREG(metadata.st_mode):
-            raise OrchestratorError("restore report destination is not a regular file")
+    # ``os.replace`` accepts dir-fd keywords but is not itself registered in
+    # ``supports_dir_fd``; CPython records the equivalent rename capability.
+    dir_fd_support = getattr(os, "supports_dir_fd", None)
+    follow_symlink_support = getattr(os, "supports_follow_symlinks", None)
+    dir_fd_functions = tuple(
+        getattr(os, name, None) for name in ("open", "mkdir", "stat", "unlink", "rename")
+    )
+    fsync_function = getattr(os, "fsync", None)
+    replace_function = getattr(os, "replace", None)
+    directory_flag = getattr(os, "O_DIRECTORY", 0)
+    nofollow_flag = getattr(os, "O_NOFOLLOW", 0)
+    nonblock_flag = getattr(os, "O_NONBLOCK", 0)
+    if (
+        not isinstance(dir_fd_support, (set, frozenset))
+        or any(not callable(function) for function in dir_fd_functions)
+        or not set(dir_fd_functions).issubset(dir_fd_support)
+        or not isinstance(follow_symlink_support, (set, frozenset))
+        or getattr(os, "stat", None) not in follow_symlink_support
+        or any(not isinstance(flag, int) or flag == 0 for flag in (directory_flag, nofollow_flag, nonblock_flag))
+        or not callable(getattr(os, "fchmod", None))
+        or not callable(fsync_function)
+        or not callable(replace_function)
+    ):
+        raise OrchestratorError("safe restore report publication is unavailable")
+
+    parent = Path(os.path.abspath(os.fspath(path.parent)))
+    destination_name = path.name
+    if destination_name in {"", ".", ".."}:
+        raise OrchestratorError("restore report destination is invalid")
+
+    parent_fd: int | None = None
     descriptor: int | None = None
-    temporary: Path | None = None
+    temporary_name: str | None = None
     try:
-        descriptor, name = tempfile.mkstemp(prefix=".sava-report-", dir=parent)
-        temporary = Path(name)
-        os.fchmod(descriptor, 0o600)
-        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
-            descriptor = None
-            stream.write(text[:MAX_REPORT_BYTES])
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-        temporary = None
+        directory_flags = (
+            os.O_RDONLY
+            | directory_flag
+            | nofollow_flag
+            | nonblock_flag
+            | getattr(os, "O_CLOEXEC", 0)
+        )
+        parent_fd = os.open(os.sep, directory_flags)
+        for component in parent.parts[1:]:
+            if component in {"", ".", "..", os.sep}:
+                raise OrchestratorError("restore report parent is unavailable")
+            try:
+                next_fd = os.open(component, directory_flags, dir_fd=parent_fd)
+            except FileNotFoundError:
+                try:
+                    os.mkdir(component, 0o700, dir_fd=parent_fd)
+                except FileExistsError:
+                    # A concurrent creator is safe only if the new entry is an
+                    # actual directory; the no-follow open below verifies it.
+                    pass
+                next_fd = os.open(component, directory_flags, dir_fd=parent_fd)
+            previous_fd = parent_fd
+            parent_fd = next_fd
+            os.close(previous_fd)
+
+        def validate_destination() -> None:
+            assert parent_fd is not None
+            try:
+                metadata = os.stat(destination_name, dir_fd=parent_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return
+            if not stat.S_ISREG(metadata.st_mode):
+                raise OrchestratorError("restore report destination is not a regular file")
+
+        validate_destination()
+        temporary_flags = (
+            os.O_WRONLY
+            | os.O_CREAT
+            | os.O_EXCL
+            | nofollow_flag
+            | nonblock_flag
+            | getattr(os, "O_CLOEXEC", 0)
+        )
+        for _attempt in range(8):
+            candidate = f".sava-report-{secrets.token_hex(16)}"
+            try:
+                descriptor = os.open(candidate, temporary_flags, 0o600, dir_fd=parent_fd)
+            except FileExistsError:
+                continue
+            temporary_name = candidate
+            break
+        if temporary_name is None or descriptor is None:
+            raise OSError("private report staging file could not be created")
+
+        try:
+            os.fchmod(descriptor, 0o600)
+            payload = text[:MAX_REPORT_BYTES].encode("utf-8")
+            offset = 0
+            while offset < len(payload):
+                try:
+                    written = os.write(descriptor, payload[offset:])
+                except InterruptedError:
+                    continue
+                if written <= 0:
+                    raise OSError("report write did not progress")
+                offset += written
+            os.fsync(descriptor)
+        finally:
+            descriptor_to_close = descriptor
+            try:
+                os.close(descriptor_to_close)
+            finally:
+                descriptor = None
+
+        validate_destination()
+        os.replace(
+            temporary_name,
+            destination_name,
+            src_dir_fd=parent_fd,
+            dst_dir_fd=parent_fd,
+        )
+        temporary_name = None
+    except OrchestratorError:
+        raise
+    except (OSError, UnicodeError, NotImplementedError, TypeError, AttributeError) as exc:
+        raise OrchestratorError("restore report could not be written safely") from exc
     finally:
         if descriptor is not None:
-            os.close(descriptor)
-        if temporary is not None:
             try:
-                temporary.unlink()
-            except FileNotFoundError:
+                os.close(descriptor)
+            except OSError:
+                pass
+        if temporary_name is not None and parent_fd is not None:
+            try:
+                os.unlink(temporary_name, dir_fd=parent_fd)
+            except OSError:
+                pass
+        if parent_fd is not None:
+            try:
+                os.close(parent_fd)
+            except OSError:
                 pass
 
 
