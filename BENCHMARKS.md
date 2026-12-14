@@ -125,6 +125,28 @@ reprendre le mécanisme Ansible. Le dépôt Ansible indique
 vérifié à la date de consultation; aucun code, format ou dépendance n’est repris.
 Score : `I=5`, `A=10`, `E=2`, `S=25`.
 
+### Bash `EXIT` et Ansible `always` — nettoyer un contexte partiel
+
+Consultation des sources : 2026-12-14.
+
+Le runner E2E installe son trap `EXIT` immédiatement après la création réussie
+de son répertoire privé. Une erreur ultérieure de `chmod` ou de `mkdir -p`, y
+compris après la création partielle du contexte, fait sortir le shell et lance
+le nettoyage des artefacts exacts de cette exécution. Le manuel Bash décrit
+`EXIT` comme un trap exécuté à la sortie du shell; il ne constitue donc pas une
+protection contre une terminaison non interceptable comme `SIGKILL` ou une
+panne de la machine. [Bash Reference Manual, `trap`](https://www.gnu.org/software/bash/manual/bash.pdf#page=60).
+
+Dans Ansible, la section [`always` d’un bloc](https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_blocks.html#handling-errors-with-blocks)
+exécute ses tâches de suivi quel que soit le résultat du bloc ou de `rescue`,
+avec les limites documentées pour les définitions de tâches invalides et les
+hôtes injoignables. C’est une analogie de principe pour garantir un nettoyage
+après échec; le trap Bash agit dans un processus local et n’est pas le même
+mécanisme d’orchestration. Sava n’ajoute ni Ansible ni playbook et ne reprend
+aucun code. Le dépôt Ansible indique
+[GNU GPL-3.0-or-later](https://github.com/ansible/ansible/blob/devel/COPYING),
+déjà vérifié. Score : `I=4`, `A=10`, `E=1`, `S=40`.
+
 ## Registre des décisions
 
 Lors d’un nouveau benchmark, ajouter une entrée datée contenant :
