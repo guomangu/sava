@@ -835,24 +835,15 @@ def _canonicalize(value: Any, *, parent_key: str | None = None) -> Any:
         }
     if isinstance(value, (list, tuple)):
         normalized = [_canonicalize(item, parent_key=parent_key) for item in value]
-        # Dotfile order has no meaning in the manifest; sort it by target path.
+        # A manifest's dotfile entries form a path-keyed collection rather than
+        # an ordered user setting. Keep its explicit path order stable; duplicate
+        # paths are rejected by audit_manifest instead of being hidden here.
         if parent_key == "dotfiles":
             normalized.sort(key=lambda item: str(item.get("path", "")) if isinstance(item, dict) else "")
-            unique: list[Any] = []
-            seen: set[str] = set()
-            for item in normalized:
-                encoded = json.dumps(item, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-                if encoded not in seen:
-                    unique.append(item)
-                    seen.add(encoded)
-            return unique
-        # Package IDs, extension IDs, and other scalar manifests are sets. For
-        # structured arrays, sorting by compact canonical bytes is deterministic.
-        unique: dict[str, Any] = {}
-        for item in normalized:
-            encoded = json.dumps(item, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-            unique.setdefault(encoded, item)
-        return [unique[key] for key in sorted(unique)]
+        # JSON arrays can encode priorities or ordered arguments (for example,
+        # VS Code keybinding rules). Preserve both their order and duplicates;
+        # collectors sort their set-like inventories at the point of collection.
+        return normalized
     if isinstance(value, float) and not math.isfinite(value):
         raise SanitizationError("Le manifeste contient un nombre JSON non fini.")
     if value is None or isinstance(value, (str, bool, int, float)):
@@ -861,7 +852,7 @@ def _canonicalize(value: Any, *, parent_key: str | None = None) -> Any:
 
 
 def canonical_json(manifest: Any) -> str:
-    """Serialize stable UTF-8 JSON with sorted keys/lists and a final LF."""
+    """Serialize stable UTF-8 JSON with sorted object keys and a final LF."""
 
     normalized = _canonicalize(manifest)
     try:
