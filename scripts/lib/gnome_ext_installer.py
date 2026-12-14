@@ -7,12 +7,16 @@ the command runner are injectable so callers can test error paths offline.
 
 from __future__ import annotations
 
+import http.client
+import io
 import json
+import math
 import os
 import re
 import stat
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -34,6 +38,8 @@ _MAX_UNPACKED_BYTES = 50 * 1024 * 1024
 _MAX_MEMBERS = 1000
 _MAX_MEMBER_BYTES = 10 * 1024 * 1024
 _TIMEOUT_SECONDS = 20
+_TOTAL_TIMEOUT_SECONDS = 60.0
+_READ_CHUNK_BYTES = 64 * 1024
 
 
 class ExtensionInstallError(ValueError):
@@ -119,8 +125,206 @@ def _allowed_https_url(url: str, *, require_download_path: bool = False) -> str:
 
 class _OfficialRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
-        _allowed_https_url(newurl)
+        try:
+            _allowed_https_url(newurl)
+        except ExtensionInstallError:
+            close = getattr(fp, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except (OSError, ValueError):
+                    pass
+            raise
         return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+class _DeadlineSocketRaw(io.RawIOBase):
+    """Socket reader that reapplies one absolute deadline on every recv."""
+
+    def __init__(
+        self,
+        sock: Any,
+        deadline: float,
+        operation_timeout: float,
+        *,
+        prefix: bytes = b"",
+    ) -> None:
+        super().__init__()
+        self._sock = sock
+        # A file reference keeps the underlying descriptor usable when
+        # HTTPConnection closes a Connection: close socket before returning
+        # its HTTPResponse to the caller.
+        self._socket_anchor = sock.makefile("rb", buffering=0)
+        self._deadline = deadline
+        self._operation_timeout = operation_timeout
+        self._prefix = memoryview(prefix)
+        self._prefix_offset = 0
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        if self.closed:
+            raise ValueError("I/O operation on closed response")
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("response deadline expired")
+        prefix_left = len(self._prefix) - self._prefix_offset
+        if prefix_left:
+            count = min(prefix_left, len(buffer))
+            buffer[:count] = self._prefix[self._prefix_offset : self._prefix_offset + count]
+            self._prefix_offset += count
+            return count
+        self._sock.settimeout(min(self._operation_timeout, remaining))
+        count = self._socket_anchor.readinto(buffer)
+        if time.monotonic() >= self._deadline:
+            raise TimeoutError("response deadline expired")
+        return count
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        try:
+            self._sock.close()
+        finally:
+            try:
+                self._socket_anchor.close()
+            finally:
+                super().close()
+
+
+class _DeadlineSocketAdapter:
+    """Give HTTPResponse a deadline-aware buffered socket file."""
+
+    def __init__(self, sock: Any, deadline: float, operation_timeout: float) -> None:
+        self._sock = sock
+        self._deadline = deadline
+        self._operation_timeout = operation_timeout
+
+    def makefile(self, mode: str, buffering: int | None = None) -> io.BufferedReader:
+        if mode != "rb":
+            raise ValueError("GNOME HTTP response must be read-only")
+        raw = _DeadlineSocketRaw(self._sock, self._deadline, self._operation_timeout)
+        return io.BufferedReader(raw, buffer_size=buffering or io.DEFAULT_BUFFER_SIZE)
+
+
+class _DeadlineHTTPResponse(http.client.HTTPResponse):
+    """HTTPResponse that applies a shared deadline before every socket read."""
+
+    def __init__(
+        self,
+        sock: Any,
+        *args: Any,
+        deadline: float,
+        operation_timeout: float,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(
+            _DeadlineSocketAdapter(sock, deadline, operation_timeout),
+            *args,
+            **kwargs,
+        )
+        self._sava_deadline_aware = True
+
+    def begin(self) -> None:
+        try:
+            super().begin()
+        except BaseException:
+            fp = getattr(self, "fp", None)
+            self.fp = None
+            if fp is not None:
+                try:
+                    fp.close()
+                except Exception:
+                    pass
+            raise
+
+
+class _DeadlineHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPS connection whose status, headers, and body share one deadline."""
+
+    def __init__(
+        self,
+        *args: Any,
+        deadline: float,
+        operation_timeout: float,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(*args, **kwargs)
+
+        def response_factory(sock: Any, *response_args: Any, **response_kwargs: Any) -> _DeadlineHTTPResponse:
+            return _DeadlineHTTPResponse(
+                sock,
+                *response_args,
+                deadline=deadline,
+                operation_timeout=operation_timeout,
+                **response_kwargs,
+            )
+
+        self.response_class = response_factory
+
+
+class _DeadlineHTTPSHandler(urllib.request.HTTPSHandler):
+    """Build HTTPS connections that enforce the response's absolute deadline."""
+
+    def __init__(self, deadline: float, operation_timeout: float) -> None:
+        super().__init__()
+        self._deadline = deadline
+        self._operation_timeout = operation_timeout
+
+    def https_open(self, request: Any) -> Any:
+        def connection_factory(host: str, **kwargs: Any) -> _DeadlineHTTPSConnection:
+            return _DeadlineHTTPSConnection(
+                host,
+                deadline=self._deadline,
+                operation_timeout=self._operation_timeout,
+                **kwargs,
+            )
+
+        return self.do_open(
+            connection_factory,
+            request,
+            context=self._context,
+            check_hostname=self._check_hostname,
+        )
+
+
+def _remaining(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise ExtensionInstallError("Service officiel injoignable.")
+    return remaining
+
+
+def _deadline_wrap_existing_response(
+    response: Any,
+    *,
+    deadline: float,
+    operation_timeout: float,
+) -> None:
+    """Apply the deadline to an injected CPython response after its headers."""
+    if not isinstance(response, http.client.HTTPResponse) or getattr(
+        response, "_sava_deadline_aware", False
+    ):
+        return
+    fp = getattr(response, "fp", None)
+    if fp is None:
+        raise ExtensionInstallError("Service officiel injoignable.")
+    raw = getattr(fp, "raw", None)
+    sock = getattr(raw, "_sock", None)
+    if sock is None or not callable(getattr(sock, "settimeout", None)):
+        raise ExtensionInstallError("Service officiel injoignable.")
+    remaining = _remaining(deadline)
+    sock.settimeout(min(operation_timeout, remaining))
+    buffered = fp.peek()
+    prefix = fp.read(len(buffered)) if buffered else b""
+    if time.monotonic() >= deadline:
+        raise ExtensionInstallError("Service officiel injoignable.")
+    raw_reader = _DeadlineSocketRaw(sock, deadline, operation_timeout, prefix=prefix)
+    wrapped_fp = io.BufferedReader(raw_reader)
+    fp.close()
+    response.fp = wrapped_fp
+    response._sava_deadline_aware = True
 
 
 def _open_bounded(
@@ -129,36 +333,84 @@ def _open_bounded(
     opener: Any,
     max_bytes: int,
     timeout: int = _TIMEOUT_SECONDS,
+    total_timeout: float | None = None,
 ) -> bytes:
     _allowed_https_url(url)
+    budget = _TOTAL_TIMEOUT_SECONDS if total_timeout is None else total_timeout
+    try:
+        budget = float(budget)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ExtensionInstallError("Service officiel injoignable.") from exc
+    if not math.isfinite(budget) or budget <= 0:
+        raise ExtensionInstallError("Service officiel injoignable.")
+    try:
+        operation_timeout = float(timeout)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ExtensionInstallError("Service officiel injoignable.") from exc
+    if not math.isfinite(operation_timeout) or operation_timeout <= 0:
+        raise ExtensionInstallError("Service officiel injoignable.")
+    started = time.monotonic()
+    deadline = started + budget
     request = urllib.request.Request(
         url,
         headers={"User-Agent": "Sava/0.1 (GNOME extension restore)"},
     )
+    active_opener = opener
+    if active_opener is None:
+        active_opener = urllib.request.build_opener(
+            _OfficialRedirectHandler(),
+            _DeadlineHTTPSHandler(deadline, operation_timeout),
+        )
     try:
-        response = opener.open(request, timeout=timeout)
+        remaining = _remaining(deadline)
+        response = active_opener.open(request, timeout=min(operation_timeout, remaining))
         try:
+            _remaining(deadline)
             final_url = response.geturl() if hasattr(response, "geturl") else url
             _allowed_https_url(final_url)
             headers = getattr(response, "headers", {})
             length = headers.get("Content-Length") if hasattr(headers, "get") else None
             if length:
                 try:
-                    if int(length) > max_bytes:
-                        raise ExtensionInstallError("Réponse officielle trop volumineuse.")
-                except ValueError:
+                    declared_length = int(length)
+                except (TypeError, ValueError):
                     raise ExtensionInstallError("Taille de réponse officielle invalide.")
-            body = response.read(max_bytes + 1)
-            if len(body) > max_bytes:
-                raise ExtensionInstallError("Réponse officielle trop volumineuse.")
-            return body
+                if declared_length > max_bytes:
+                    raise ExtensionInstallError("Réponse officielle trop volumineuse.")
+            _deadline_wrap_existing_response(
+                response,
+                deadline=deadline,
+                operation_timeout=operation_timeout,
+            )
+            read1 = getattr(response, "read1", None)
+            if not callable(read1):
+                body = response.read(max_bytes + 1)
+                _remaining(deadline)
+                if len(body) > max_bytes:
+                    raise ExtensionInstallError("Réponse officielle trop volumineuse.")
+                return body
+
+            body = bytearray()
+            while True:
+                _remaining(deadline)
+                amount = min(_READ_CHUNK_BYTES, max_bytes + 1 - len(body))
+                if amount <= 0:
+                    raise ExtensionInstallError("Réponse officielle trop volumineuse.")
+                chunk = read1(amount)
+                _remaining(deadline)
+                if not chunk:
+                    break
+                body.extend(chunk)
+                if len(body) > max_bytes:
+                    raise ExtensionInstallError("Réponse officielle trop volumineuse.")
+            return bytes(body)
         finally:
             close = getattr(response, "close", None)
             if callable(close):
                 close()
     except ExtensionInstallError:
         raise
-    except (OSError, urllib.error.URLError, TimeoutError, ValueError) as exc:
+    except (http.client.HTTPException, OSError, urllib.error.URLError, TimeoutError, ValueError) as exc:
         raise ExtensionInstallError("Service officiel injoignable.") from exc
 
 
@@ -343,12 +595,11 @@ def install_extension(
             return 20, "extension state could not be applied"
         return 0, "existing extension state applied without replacing code"
     try:
-        active_opener = opener or urllib.request.build_opener(_OfficialRedirectHandler())
         api_url = f"{_API_ROOT}/extension-info/?{urllib.parse.urlencode({'uuid': uuid, 'shell_version': shell_version})}"
-        info_bytes = _open_bounded(api_url, opener=active_opener, max_bytes=_MAX_JSON_BYTES)
+        info_bytes = _open_bounded(api_url, opener=opener, max_bytes=_MAX_JSON_BYTES)
         info = _parse_json_bounded(info_bytes)
         download_url = _extension_download_url(info, uuid, shell_version)
-        archive_bytes = _open_bounded(download_url, opener=active_opener, max_bytes=_MAX_ZIP_BYTES)
+        archive_bytes = _open_bounded(download_url, opener=opener, max_bytes=_MAX_ZIP_BYTES)
         _validate_zip(archive_bytes, uuid, shell_version)
     except (ExtensionInstallError, UnicodeError, json.JSONDecodeError, ValueError):
         return 20, "extension unavailable, incompatible, or failed security validation"
