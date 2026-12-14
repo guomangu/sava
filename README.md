@@ -481,8 +481,8 @@ précontrôle reste un échec E2E et ne devient pas un skip.
 
 Si la construction d’une image échoue, le runner affiche les dernières lignes
 du journal Podman en masquant le chemin racine temporaire; les détails utiles
-de l’erreur restent visibles, le code d’échec est conservé et `E2E PASS` n’est
-jamais affiché. Le dossier et les artefacts temporaires sont nettoyés.
+de l’erreur restent visibles, le runner retourne un statut d’échec et `E2E PASS`
+n’est jamais affiché. Le dossier et les artefacts temporaires sont nettoyés.
 
 Le manifeste F44 comprend `jq`, installé comme paquet témoin dans le conteneur
 source. Sur F45, le runner vérifie que `jq` est absent puis importe le module
