@@ -209,6 +209,15 @@ et ne sont disponibles que sur Unix ([Python 3.11 `os.open`](https://docs.python
 [`os.supports_dir_fd`](https://docs.python.org/3.11/library/os.html#os.supports_dir_fd),
 [Linux `openat(2)`](https://man7.org/linux/man-pages/man2/openat.2.html)).
 
+À l’import, Sava remplace en une seule passe les marqueurs présents dans le
+texte source (`{{HOME}}`, `{{USER}}`, `{{HOSTNAME}}`, `{{FEDORA_VERSION}}` et
+`{{XDG_CONFIG_HOME}}`, `{{XDG_DATA_HOME}}`, `{{XDG_CACHE_HOME}}`,
+`{{XDG_STATE_HOME}}`). Les valeurs insérées sont opaques : un marqueur qui
+apparaît dans un chemin HOME ou XDG ne sera pas remplacé à son tour. Si une
+valeur cible n’est pas disponible, son marqueur source reste littéral. La
+substitution n’ajoute pas d’échappement propre au format du fichier. [Python
+3.11 `re.sub`](https://docs.python.org/3.11/library/re.html#re.sub).
+
 La restauration converge aussi les permissions sûres déclarées dans le
 manifeste : `0600` ou `0644`. Une cible n’est `UNCHANGED` que si son contenu
 et son mode effectif correspondent; si seul le mode diffère, Sava sauvegarde
