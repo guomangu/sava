@@ -326,11 +326,21 @@ def _open_private_backup_home(home: Path) -> int:
                 _private_backup_directory_flags(),
                 dir_fd=descriptor,
             )
-            os.close(descriptor)
+            try:
+                os.close(descriptor)
+            except BaseException:
+                try:
+                    os.close(next_descriptor)
+                except OSError:
+                    pass
+                raise
             descriptor = next_descriptor
         return descriptor
     except BaseException:
-        os.close(descriptor)
+        try:
+            os.close(descriptor)
+        except OSError:
+            pass
         raise
 
 
@@ -360,13 +370,23 @@ def _open_private_backup_directory(root_fd: int, components: tuple[str, ...]) ->
                     _private_backup_directory_flags(),
                     dir_fd=descriptor,
                 )
-            if created or index == len(components) - 1:
-                os.fchmod(next_descriptor, 0o700)
-            os.close(descriptor)
+            try:
+                if created or index == len(components) - 1:
+                    os.fchmod(next_descriptor, 0o700)
+                os.close(descriptor)
+            except BaseException:
+                try:
+                    os.close(next_descriptor)
+                except OSError:
+                    pass
+                raise
             descriptor = next_descriptor
         return descriptor
     except BaseException:
-        os.close(descriptor)
+        try:
+            os.close(descriptor)
+        except OSError:
+            pass
         raise
 
 
