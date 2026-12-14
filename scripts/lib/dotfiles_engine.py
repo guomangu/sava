@@ -530,6 +530,18 @@ def _target_exists_at(parent_fd: int, name: str) -> bool:
     return True
 
 
+def _file_signature(metadata: os.stat_result) -> tuple[int, int, int, int, int]:
+    """Return the filesystem identity and change-sensitive metadata we track."""
+
+    return (
+        metadata.st_dev,
+        metadata.st_ino,
+        metadata.st_size,
+        metadata.st_mtime_ns,
+        metadata.st_ctime_ns,
+    )
+
+
 def _read_existing_secure_at(parent_fd: int, name: str, *, max_bytes: int) -> bytes:
     flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
     descriptor: int | None = None
@@ -562,12 +574,19 @@ def _copy_existing_to_backup_at(
     backup_name: str,
     *,
     max_bytes: int,
-) -> None:
-    """Copy a regular file between pinned directories, without following links."""
+) -> tuple[int, int, int, int, int]:
+    """Copy a stable regular file and return its checked source signature.
+
+    This detects changes observable through file size, identity, mtime and
+    ctime during the copy. It does not create an atomic snapshot against every
+    possible filesystem or concurrent writer behavior.
+    """
 
     source_fd: int | None = None
     backup_fd: int | None = None
     created_backup = False
+    backup_complete = False
+    backup_identity: tuple[int, int] | None = None
     try:
         source_fd = os.open(
             source_name,
@@ -577,6 +596,7 @@ def _copy_existing_to_backup_at(
         metadata = os.fstat(source_fd)
         if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > max_bytes:
             raise DotfileEngineError("existing target changed during backup")
+        source_signature = _file_signature(metadata)
         backup_fd = os.open(
             backup_name,
             os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0),
@@ -584,6 +604,10 @@ def _copy_existing_to_backup_at(
             dir_fd=backup_parent_fd,
         )
         created_backup = True
+        backup_metadata = os.fstat(backup_fd)
+        backup_identity = (backup_metadata.st_dev, backup_metadata.st_ino)
+        if not stat.S_ISREG(backup_metadata.st_mode):
+            raise DotfileEngineError("backup destination is not a regular file")
         with os.fdopen(source_fd, "rb", closefd=True) as source:
             source_fd = None
             with os.fdopen(backup_fd, "wb", closefd=True) as backup:
@@ -597,35 +621,43 @@ def _copy_existing_to_backup_at(
                     if total > max_bytes:
                         raise DotfileEngineError("existing target exceeds the configured size limit")
                     backup.write(chunk)
+                if total != source_signature[2]:
+                    raise DotfileEngineError("existing target changed during backup")
+                if _file_signature(os.fstat(source.fileno())) != source_signature:
+                    raise DotfileEngineError("existing target changed during backup")
                 backup.flush()
                 os.fsync(backup.fileno())
         os.fsync(backup_parent_fd)
+        backup_complete = True
+        return source_signature
     except FileExistsError as exc:
         raise DotfileEngineError("backup destination already exists") from exc
     except OSError as exc:
-        if created_backup:
-            try:
-                os.unlink(backup_name, dir_fd=backup_parent_fd)
-            except OSError:
-                pass
         if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
             raise DotfileEngineError("existing target changed during backup") from exc
         raise DotfileEngineError("existing target could not be backed up safely") from exc
-    except DotfileEngineError:
-        if created_backup:
+    finally:
+        if created_backup and not backup_complete and backup_identity is not None:
             try:
-                os.unlink(backup_name, dir_fd=backup_parent_fd)
+                current = os.stat(backup_name, dir_fd=backup_parent_fd, follow_symlinks=False)
+                if (current.st_dev, current.st_ino) == backup_identity:
+                    os.unlink(backup_name, dir_fd=backup_parent_fd)
             except OSError:
                 pass
-        raise
-    finally:
         if source_fd is not None:
             os.close(source_fd)
         if backup_fd is not None:
             os.close(backup_fd)
 
 
-def _atomic_write_at(parent_fd: int, name: str, content: bytes, mode: int) -> None:
+def _atomic_write_at(
+    parent_fd: int,
+    name: str,
+    content: bytes,
+    mode: int,
+    *,
+    expected_target_signature: tuple[int, int, int, int, int] | None = None,
+) -> None:
     """Atomically replace a basename relative to an already-open directory."""
 
     descriptor: int | None = None
@@ -652,6 +684,10 @@ def _atomic_write_at(parent_fd: int, name: str, content: bytes, mode: int) -> No
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
+        if expected_target_signature is not None:
+            current = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+            if not stat.S_ISREG(current.st_mode) or _file_signature(current) != expected_target_signature:
+                raise DotfileEngineError("existing target changed before replacement")
         os.replace(temporary, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
         temporary = None
         os.fsync(parent_fd)
@@ -860,7 +896,7 @@ def apply_files(
                     if backup_parent_fd is None:
                         raise DotfileEngineError("backup destination could not be opened safely")
                     try:
-                        _copy_existing_to_backup_at(
+                        source_signature = _copy_existing_to_backup_at(
                             parent_fd,
                             name,
                             backup_parent_fd,
@@ -869,7 +905,13 @@ def apply_files(
                         )
                     finally:
                         os.close(backup_parent_fd)
-                    _atomic_write_at(parent_fd, name, payload, mode)
+                    _atomic_write_at(
+                        parent_fd,
+                        name,
+                        payload,
+                        mode,
+                        expected_target_signature=source_signature,
+                    )
                     results.append({"path": relative, "status": "APPLIED", "backup": True})
                 else:
                     _atomic_write_at(parent_fd, name, payload, mode)
