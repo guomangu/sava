@@ -18,6 +18,10 @@ class JsonSafetyError(ValueError):
     """JSON input could not be read or parsed within Sava's safety limits."""
 
 
+class JsonNestingError(JsonSafetyError):
+    """JSON input exceeds the supported container nesting depth."""
+
+
 def read_bounded_regular_file(
     path: str | os.PathLike[str], *, max_bytes: int = MAX_JSON_BYTES
 ) -> bytes:
@@ -141,7 +145,7 @@ def validate_container_depth(value: Any, *, max_containers: int = MAX_JSON_CONTA
         if isinstance(child, (dict, list)):
             child_depth = depth + 1
             if child_depth > max_containers:
-                raise JsonSafetyError("JSON input exceeds the safe nesting limit")
+                raise JsonNestingError("JSON input exceeds the safe nesting limit")
             stack.append((iter(children(child)), child_depth))
 
 
@@ -160,6 +164,6 @@ def parse_json_bytes(data: bytes, *, max_containers: int = MAX_JSON_CONTAINERS) 
     except JsonSafetyError:
         raise
     except RecursionError as exc:
-        raise JsonSafetyError("JSON input exceeds the safe nesting limit") from exc
+        raise JsonNestingError("JSON input exceeds the safe nesting limit") from exc
     except (UnicodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
         raise JsonSafetyError("JSON input is not valid UTF-8 JSON") from exc
