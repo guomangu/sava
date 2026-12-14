@@ -211,6 +211,8 @@ source = manifest.get("source", {})
 assert str(source.get("fedora_release")) == "44", "source release must be Fedora 44"
 assert "alice" not in raw.decode("utf-8"), "source username leaked into manifest"
 assert b"/home/alice" not in raw, "source HOME path was not normalized"
+dnf = manifest.get("modules", {}).get("dnf", {})
+assert "jq" in dnf.get("packages", []), "fixture DNF package jq was not included"
 settings = manifest.get("modules", {}).get("ide_and_editors", {}).get("settings", [])
 zed = next((entry for entry in settings if entry.get("path") == ".config/zed/settings.json"), None)
 assert zed is not None, "portable Zed settings were not included"
@@ -241,6 +243,11 @@ cat > "$HOME/.config/zed/settings.json" <<'JSON'
 JSON
 TARGET_FIXTURE
 target_original_hash=$(podman exec "$TARGET_CONTAINER" sha256sum /home/bob/.config/zed/settings.json | awk '{print $1}')
+podman exec "$TARGET_CONTAINER" rpm --version >/dev/null \
+    || fail 'The Fedora 45 fixture does not provide rpm.'
+if podman exec "$TARGET_CONTAINER" rpm -q jq >/dev/null 2>&1; then
+    fail 'The DNF fixture package jq is already present on Fedora 45.'
+fi
 
 printf 'Checking the full Fedora 45 import plan without applying changes...\n'
 set +e
@@ -265,10 +272,30 @@ before_dry_hash=$(podman exec "$TARGET_CONTAINER" sha256sum /home/bob/.config/ze
 podman exec "$TARGET_CONTAINER" test ! -e /home/bob/.local/state/sava/backups \
     || fail 'The dry-run created a backup directory.'
 
+printf 'Applying the fixture DNF package on Fedora 45...\n'
+set +e
+podman exec --user 0 "$TARGET_CONTAINER" ./import.sh --only dnf --no-gui \
+    >"$TMP_DIR/import-dnf.log" 2>&1
+dnf_import_status=$?
+set -e
+case $dnf_import_status in
+    0|20) ;;
+    *) tail -n 40 "$TMP_DIR/import-dnf.log" >&2; fail "Fedora 45 DNF import exited with status $dnf_import_status." ;;
+esac
+podman exec "$TARGET_CONTAINER" rpm -q jq >/dev/null 2>&1 \
+    || { tail -n 40 "$TMP_DIR/import-dnf.log" >&2; fail 'The Fedora 45 DNF import did not install jq.'; }
+if [[ $dnf_import_status == 20 ]]; then
+    printf 'DNF import was PARTIAL (20): jq was installed; other source package names may be unavailable.\n'
+fi
+root_report_uid=$(podman exec --user 0 "$TARGET_CONTAINER" stat -c '%u' /opt/sava/RESTORE_REPORT.md)
+[[ $root_report_uid == 0 ]] || fail 'The root DNF import did not publish its restore report as root.'
+
 printf 'Applying user settings on Fedora 45 and checking backup/idempotence...\n'
 podman exec "$TARGET_CONTAINER" ./import.sh --no-sudo --no-gui \
     --only dotfiles_and_shell,ide_and_editors >"$TMP_DIR/import-apply.log" 2>&1 \
     || { tail -n 40 "$TMP_DIR/import-apply.log" >&2; fail 'Target user-settings import failed.'; }
+bob_report_uid=$(podman exec "$TARGET_CONTAINER" stat -c '%u' /opt/sava/RESTORE_REPORT.md)
+[[ $bob_report_uid == 10001 ]] || fail 'The bob import did not replace the root-owned restore report.'
 podman exec "$TARGET_CONTAINER" python3 - <<'TARGET_VERIFY'
 import json
 from pathlib import Path
