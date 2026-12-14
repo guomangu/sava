@@ -25,18 +25,25 @@ fi
 # A dry-run must not modify the host, including installing its own prerequisite.
 # Stop scanning at `--`, which ends option parsing for the actual CLI too.
 dry_run=false
+no_sudo=false
 for argument in "$@"; do
     if [[ $argument == -- ]]; then
         break
     fi
     if [[ $argument == --dry-run ]]; then
         dry_run=true
-        break
+    elif [[ $argument == --no-sudo ]]; then
+        no_sudo=true
     fi
 done
 
 if [[ $dry_run == true ]]; then
     printf 'sava: Python 3.11+ is missing; dry-run will not install packages.\n' >&2
+    exit 1
+fi
+
+if [[ $no_sudo == true ]]; then
+    printf 'sava: Python 3.11+ is missing and --no-sudo prevents automatic installation.\n' >&2
     exit 1
 fi
 
