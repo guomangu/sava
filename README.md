@@ -127,6 +127,17 @@ décrites plus haut. Ces limites suivent les recommandations de la
 [documentation Python de `json`](https://docs.python.org/3/library/json.html)
 et les limites de taille/profondeur permises par [RFC 8259 §9](https://www.rfc-editor.org/rfc/rfc8259#section-9).
 
+Quelques inventaires ont aussi un plafond de nombre d’éléments : 512 outils
+déclarés dans `.tool-versions`, 256 entrées par répertoire `GOPATH/bin` (512
+candidats Go au total) et 64 toolchains Rust détaillées. Si des éléments
+éligibles sont omis à cause d’un plafond, le module est `PARTIAL` et l’export
+retourne le code `20`; l’inventaire au seuil exact reste `OK`. Lorsqu’il faut
+tronquer des toolchains Rust, Sava conserve toujours la toolchain par défaut
+parmi les 64 entrées pour que le manifeste reste importable. Les plafonds
+voisins des IDs IDE, des spécifications RubyGems et des unités/polices système
+signalent également `PARTIAL` en cas de troncature. Voir
+[Limites des modules](docs/MODULE_LIMITATIONS.md).
+
 Un mode `--dry-run` ne publie pas de manifeste et n’écrit pas de rapport, même
 si son code est `20`. Pour traiter explicitement un export partiel dans un
 script shell, capturez le code avant de l’interpréter :
