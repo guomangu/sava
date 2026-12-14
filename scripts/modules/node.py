@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil
@@ -12,6 +11,8 @@ import tempfile
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
+
+from scripts.lib.json_safety import JsonSafetyError, parse_json_text
 
 
 _PACKAGE_RE = re.compile(
@@ -56,8 +57,8 @@ def _result_parts(result: Any) -> tuple[int, str]:
 
 def _parse_list(stdout: str) -> list[str]:
     try:
-        document = json.loads(stdout)
-    except (json.JSONDecodeError, TypeError) as exc:
+        document = parse_json_text(stdout, max_bytes=_MAX_OUTPUT_BYTES, max_containers=128)
+    except (JsonSafetyError, TypeError) as exc:
         raise ValueError("npm output was not valid JSON") from exc
     if not isinstance(document, dict):
         raise ValueError("npm output was not an object")

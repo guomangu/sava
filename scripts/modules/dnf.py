@@ -3,13 +3,13 @@
 
 from __future__ import annotations
 
-import json
 import re
 import subprocess
 from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import unquote, urlsplit
 
+from scripts.lib.json_safety import JsonSafetyError, JsonSyntaxError, parse_json_text
 from scripts.lib.policy_config import PolicyConfigError, load_sync_config
 
 
@@ -151,9 +151,14 @@ def _list_enabled_repo_ids(context: Mapping[str, Any], dnf: str = "dnf5") -> tup
     result = _run(context, [dnf, "repo", "list", "--enabled", "--json"])
     if result.returncode == 0:
         try:
-            parsed = _ids_from_repo_json(json.loads(result.stdout))
-        except (json.JSONDecodeError, TypeError):
+            document = parse_json_text(result.stdout, max_bytes=2 * 1024 * 1024, max_containers=128)
+            parsed = _ids_from_repo_json(document)
+        except JsonSyntaxError:
             parsed = set()
+        except (JsonSafetyError, TypeError):
+            # A syntactically valid but unsafe reply is not eligible for the
+            # text fallback: report an incomplete effective inventory.
+            return [], False
         if parsed:
             return sorted(parsed), True
     result = _run(context, [dnf, "repo", "list", "--enabled"])

@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import os
-import json
 import re
 import shutil
 import subprocess
@@ -14,12 +13,14 @@ from typing import Any
 
 try:
     from scripts.lib.dotfiles_engine import DotfileEngineError, apply_files, collect_allowed_files
+    from scripts.lib.json_safety import parse_json_text
     from scripts.lib.sanitizer import SanitizationError, _sensitive_key, audit_value, canonical_json, sanitize_value
 except ImportError:  # Running the module file directly.
     import sys
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from scripts.lib.dotfiles_engine import DotfileEngineError, apply_files, collect_allowed_files  # type: ignore[no-redef]
+    from scripts.lib.json_safety import parse_json_text  # type: ignore[no-redef]
     from scripts.lib.sanitizer import (  # type: ignore[no-redef]
         SanitizationError,
         _sensitive_key,
@@ -263,14 +264,6 @@ def _sanitize_json_entries(
     def audit_args() -> dict[str, Any]:
         return {"rules": rules, **identities}
 
-    def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-        result: dict[str, Any] = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError("duplicate JSON key")
-            result[key] = value
-        return result
-
     def sanitize_node(value: Any) -> tuple[Any, int]:
         removed = 0
         if isinstance(value, dict):
@@ -365,7 +358,11 @@ def _sanitize_json_entries(
             safe_entries.append(dict(entry))
             continue
         try:
-            document = json.loads(entry["content"], object_pairs_hook=unique_object)
+            document = parse_json_text(
+                entry["content"],
+                max_bytes=_MAX_OUTPUT_BYTES,
+                max_containers=128,
+            )
             clean, removed = sanitize_node(document)
             if clean is dropped:
                 continue
@@ -376,7 +373,7 @@ def _sanitize_json_entries(
             cleaned_entry = dict(entry)
             cleaned_entry["content"] = canonical_json(clean)
             safe_entries.append(cleaned_entry)
-        except (json.JSONDecodeError, RecursionError, SanitizationError, TypeError, ValueError):
+        except (RecursionError, SanitizationError, TypeError, ValueError):
             reject_other()
     return safe_entries, rejected
 

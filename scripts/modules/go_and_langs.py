@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil
@@ -13,6 +12,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from scripts.lib.json_safety import JsonSafetyError, JsonSyntaxError, parse_json_text
 from scripts.lib.policy_config import PolicyConfigError, load_sync_config
 
 
@@ -222,8 +222,8 @@ def _unrecognized_name_lines(output: str) -> bool:
 
 def _parse_mise(output: str) -> list[str]:
     try:
-        document = json.loads(output)
-    except json.JSONDecodeError:
+        document = parse_json_text(output, max_bytes=_MAX_OUTPUT, max_containers=128)
+    except JsonSyntaxError:
         return _parse_name_lines(output)
     names: set[str] = set()
     if isinstance(document, dict):
@@ -244,8 +244,8 @@ def _parse_mise(output: str) -> list[str]:
 
 def _unrecognized_mise(output: str) -> bool:
     try:
-        document = json.loads(output)
-    except json.JSONDecodeError:
+        document = parse_json_text(output, max_bytes=_MAX_OUTPUT, max_containers=128)
+    except JsonSyntaxError:
         return _unrecognized_name_lines(output)
     if isinstance(document, dict):
         return any(
@@ -394,14 +394,21 @@ def _inventory(
         available.add("mise")
         code, output = _run(context, ["mise", "ls", "--installed", "--json"])
         if code == 0:
-            result["mise_tools"] = _parse_mise(output)
+            try:
+                result["mise_tools"] = _parse_mise(output)
+                unrecognized = _unrecognized_mise(output)
+            except JsonSafetyError:
+                # Unsafe or oversized JSON is rejected as one partial source;
+                # never fall back to treating its contents as text.
+                result["mise_tools"] = []
+                incomplete = True
+            else:
+                incomplete |= unrecognized
             config_names, config_bad, _config_present = _mise_config_tools(home)
             result["mise_config_tools"] = sorted(config_names, key=str.casefold)
             incomplete |= config_bad
             if config_names or config_bad:
                 available.add("mise-config")
-            if _unrecognized_mise(output):
-                incomplete = True
         else:
             incomplete = True
     elif collect_mise:
