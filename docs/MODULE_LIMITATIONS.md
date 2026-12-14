@@ -245,7 +245,13 @@ seule passe à partir du texte source. Un marqueur présent dans une valeur HOME
 ou XDG insérée reste donc littéral; les valeurs fournies ne sont pas rescannées.
 Si une valeur cible manque, le marqueur correspondant reste lui aussi dans le
 texte. Sava n’applique pas d’échappement propre au format avant la substitution.
-[Python 3.11 `re.sub`](https://docs.python.org/3.11/library/re.html#re.sub).
+Pour `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME` et `XDG_STATE_HOME`,
+les valeurs absentes, vides ou relatives sont ignorées et donnent les défauts
+respectifs `~/.config`, `~/.local/share`, `~/.cache` et `~/.local/state`.
+Chaque chemin absolu personnalisé est conservé exactement, sans résolution ni
+normalisation, conformément à la [spécification XDG Base Directory
+0.8](https://specifications.freedesktop.org/basedir/). [Python 3.11
+`re.sub`](https://docs.python.org/3.11/library/re.html#re.sub).
 
 Lorsqu’un fichier existant doit être remplacé, son backup conserve la signature
 du descripteur source : `st_dev`, `st_ino`, `st_size`,

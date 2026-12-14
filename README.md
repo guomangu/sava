@@ -215,8 +215,13 @@ texte source (`{{HOME}}`, `{{USER}}`, `{{HOSTNAME}}`, `{{FEDORA_VERSION}}` et
 `{{XDG_STATE_HOME}}`). Les valeurs insérées sont opaques : un marqueur qui
 apparaît dans un chemin HOME ou XDG ne sera pas remplacé à son tour. Si une
 valeur cible n’est pas disponible, son marqueur source reste littéral. La
-substitution n’ajoute pas d’échappement propre au format du fichier. [Python
-3.11 `re.sub`](https://docs.python.org/3.11/library/re.html#re.sub).
+substitution n’ajoute pas d’échappement propre au format du fichier. Pour les
+quatre variables XDG de base, une valeur absente, vide ou relative est ignorée
+au profit du défaut sous HOME : `.config`, `.local/share`, `.cache` ou
+`.local/state`. Un chemin absolu personnalisé reste inchangé, sans résolution
+ni normalisation; ce comportement suit la [spécification XDG Base Directory
+0.8](https://specifications.freedesktop.org/basedir/). [Python 3.11
+`re.sub`](https://docs.python.org/3.11/library/re.html#re.sub).
 
 La restauration converge aussi les permissions sûres déclarées dans le
 manifeste : `0600` ou `0644`. Une cible n’est `UNCHANGED` que si son contenu
