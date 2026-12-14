@@ -130,9 +130,10 @@ et la fermeture de la réponse sont conservés. Une erreur ou une échéance
 dépassée reste générique : l’extension rend GNOME `PARTIAL` et les autres
 modules continuent. Ce budget n’est pas une borne absolue du système :
 `urllib`/socket appliquent aussi des délais par opération, tandis que le DNS,
-le traitement interne des en-têtes ou une E/S noyau non interruptible peuvent
-retarder le prochain contrôle Python. Si une telle opération revient après
-l’échéance, Sava rejette alors la réponse sans exposer son contenu.
+le traitement interne des en-têtes ou du cadrage chunked (ligne de taille et
+trailers), ou une E/S noyau non interruptible peuvent retarder le prochain
+contrôle Python. Si une telle opération revient après l’échéance, Sava rejette
+alors la réponse sans exposer son contenu.
 
 L’entrée bas niveau `scripts/lib/dotfiles_engine.py --apply FILE` applique la
 même politique au JSON de dotfiles : 16 Mio maximum, 128 niveaux (racine
