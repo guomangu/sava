@@ -122,6 +122,18 @@ niveau 1). Ces contrôles et le rejet des clés JSON dupliquées précèdent l�
 récursif et tout appel de module. Un dépassement arrête l’import avec un
 message générique; aucun module, backup ou rapport n’est lancé.
 
+Chaque réponse du service officiel d’extensions GNOME (compatibilité puis
+archive, si nécessaire) dispose d’un budget total de 60 secondes pour
+l’ouverture et la lecture. Le corps est lu par fragments avec le temps restant
+recalculé; les contrôles HTTPS, d’hôte et de redirection, les plafonds de taille
+et la fermeture de la réponse sont conservés. Une erreur ou une échéance
+dépassée reste générique : l’extension rend GNOME `PARTIAL` et les autres
+modules continuent. Ce budget n’est pas une borne absolue du système :
+`urllib`/socket appliquent aussi des délais par opération, tandis que le DNS,
+le traitement interne des en-têtes ou une E/S noyau non interruptible peuvent
+retarder le prochain contrôle Python. Si une telle opération revient après
+l’échéance, Sava rejette alors la réponse sans exposer son contenu.
+
 L’entrée bas niveau `scripts/lib/dotfiles_engine.py --apply FILE` applique la
 même politique au JSON de dotfiles : 16 Mio maximum, 128 niveaux (racine
 comprise), aucune clé dupliquée, et un fichier source régulier dont aucun
