@@ -22,6 +22,7 @@ import os
 import platform
 import pwd
 import re
+import secrets
 import shutil
 import socket
 import stat
@@ -482,45 +483,147 @@ def _atomic_publish_manifest(
     source_username: str | None,
     source_hostname: str | None,
 ) -> None:
-    parent = target.parent
-    if not parent.is_dir():
-        raise OrchestratorError("portable project directory is unavailable")
+    # ``os.replace`` accepts both directory-fd keywords on supported Python
+    # versions, but is not itself registered in ``supports_dir_fd``.  CPython
+    # records the equivalent rename operation there, so probe that capability.
+    dir_fd_support = getattr(os, "supports_dir_fd", None)
+    follow_symlink_support = getattr(os, "supports_follow_symlinks", None)
+    required_dir_fd = {os.open, os.mkdir, os.stat, os.unlink, os.rmdir, os.rename}
+    directory_flag = getattr(os, "O_DIRECTORY", 0)
+    nofollow_flag = getattr(os, "O_NOFOLLOW", 0)
+    nonblock_flag = getattr(os, "O_NONBLOCK", 0)
+    if (
+        not isinstance(dir_fd_support, (set, frozenset))
+        or not required_dir_fd.issubset(dir_fd_support)
+        or not isinstance(follow_symlink_support, (set, frozenset))
+        or os.stat not in follow_symlink_support
+        or any(not isinstance(flag, int) or flag == 0 for flag in (directory_flag, nofollow_flag, nonblock_flag))
+        or not callable(getattr(os, "fchmod", None))
+    ):
+        raise OrchestratorError("safe manifest publication is unavailable")
+
+    parent = Path(os.path.abspath(os.fspath(target.parent)))
+    if target.name in {"", ".", ".."}:
+        raise OrchestratorError("manifest destination is invalid")
+
+    parent_fd: int | None = None
+    staging_fd: int | None = None
+    staging_name: str | None = None
+    staged_file_created = False
     try:
-        metadata = target.lstat()
-        if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISREG(metadata.st_mode):
-            raise OrchestratorError("manifest destination is not a regular file")
-    except FileNotFoundError:
-        pass
-    try:
-        _validate_manifest_depth(manifest)
-        canonical = canonical_json(manifest)
-    except SanitizationError as exc:
-        raise OrchestratorError("manifest could not be serialized safely") from exc
-    try:
-        findings = audit_manifest(
-            manifest,
-            rules=rules,
-            sync_rules=sync,
-            source_username=source_username,
-            source_hostname=source_hostname,
+        # Walk every path component from /, refusing symlinks. Once the final
+        # descriptor is open, later renames of the project path cannot redirect
+        # any staging, validation, publication, fsync, or cleanup operation.
+        directory_flags = (
+            os.O_RDONLY
+            | directory_flag
+            | nofollow_flag
+            | nonblock_flag
+            | getattr(os, "O_CLOEXEC", 0)
         )
-    except RecursionError as exc:
-        raise OrchestratorError("manifest exceeds the safe nesting limit") from exc
-    if findings:
-        raise SecurityAbort("manifest security audit failed; no data was published")
+        parent_fd = os.open(os.sep, directory_flags)
+        components = parent.parts[1:] if parent.is_absolute() else parent.parts
+        for component in components:
+            if component in {"", ".", "..", os.sep}:
+                raise OrchestratorError("portable project directory is unavailable")
+            next_fd = os.open(component, directory_flags, dir_fd=parent_fd)
+            previous_fd = parent_fd
+            parent_fd = next_fd
+            os.close(previous_fd)
 
-    staging_dir: Path | None = None
-    try:
-        staging_dir = Path(tempfile.mkdtemp(prefix=".sava-stage-", dir=parent))
-        os.chmod(staging_dir, 0o700)
-        stage_file = staging_dir / "sava-manifest.json"
-        descriptor = os.open(stage_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0), 0o600)
-        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
-            stream.write(canonical)
-            stream.flush()
-            os.fsync(stream.fileno())
+        def validate_destination() -> None:
+            assert parent_fd is not None
+            try:
+                metadata = os.stat(target.name, dir_fd=parent_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return
+            if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISREG(metadata.st_mode):
+                raise OrchestratorError("manifest destination is not a regular file")
 
-        staged = _parse_manifest(_read_regular_file(stage_file, max_bytes=MAX_MANIFEST_BYTES))
+        validate_destination()
+        try:
+            _validate_manifest_depth(manifest)
+            canonical = canonical_json(manifest)
+        except SanitizationError as exc:
+            raise OrchestratorError("manifest could not be serialized safely") from exc
+        try:
+            findings = audit_manifest(
+                manifest,
+                rules=rules,
+                sync_rules=sync,
+                source_username=source_username,
+                source_hostname=source_hostname,
+            )
+        except RecursionError as exc:
+            raise OrchestratorError("manifest exceeds the safe nesting limit") from exc
+        if findings:
+            raise SecurityAbort("manifest security audit failed; no data was published")
+
+        # mkdir-at plus a random name avoids resolving the project path again.
+        # A few collision retries keep the operation bounded and deterministic.
+        for _attempt in range(8):
+            candidate = f".sava-stage-{secrets.token_hex(16)}"
+            try:
+                os.mkdir(candidate, 0o700, dir_fd=parent_fd)
+            except FileExistsError:
+                continue
+            staging_name = candidate
+            break
+        if staging_name is None:
+            raise OSError("private staging directory could not be created")
+
+        staging_fd = os.open(staging_name, directory_flags, dir_fd=parent_fd)
+        os.fchmod(staging_fd, 0o700)
+        stage_file_name = "sava-manifest.json"
+        stage_flags = (
+            os.O_WRONLY
+            | os.O_CREAT
+            | os.O_EXCL
+            | nofollow_flag
+            | nonblock_flag
+            | getattr(os, "O_CLOEXEC", 0)
+        )
+        descriptor = os.open(stage_file_name, stage_flags, 0o600, dir_fd=staging_fd)
+        staged_file_created = True
+        try:
+            os.fchmod(descriptor, 0o600)
+            payload = canonical.encode("utf-8")
+            if len(payload) > MAX_MANIFEST_BYTES:
+                raise OrchestratorError("manifest exceeds the safe size limit")
+            offset = 0
+            while offset < len(payload):
+                try:
+                    written = os.write(descriptor, payload[offset:])
+                except InterruptedError:
+                    continue
+                if written <= 0:
+                    raise OSError("manifest write did not progress")
+                offset += written
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+        read_flags = os.O_RDONLY | nofollow_flag | nonblock_flag | getattr(os, "O_CLOEXEC", 0)
+        validation_fd = os.open(stage_file_name, read_flags, dir_fd=staging_fd)
+        try:
+            staged_metadata = os.fstat(validation_fd)
+            if not stat.S_ISREG(staged_metadata.st_mode) or staged_metadata.st_size > MAX_MANIFEST_BYTES:
+                raise OrchestratorError("staged manifest is not a bounded regular file")
+            staged_bytes = bytearray()
+            while True:
+                block = os.read(
+                    validation_fd,
+                    min(64 * 1024, MAX_MANIFEST_BYTES + 1 - len(staged_bytes)),
+                )
+                if not block:
+                    break
+                staged_bytes.extend(block)
+                if len(staged_bytes) > MAX_MANIFEST_BYTES:
+                    raise OrchestratorError("staged manifest exceeds the safe size limit")
+        finally:
+            os.close(validation_fd)
+
+        staged = _parse_manifest(bytes(staged_bytes))
         _validate_manifest(staged, sync, rules)
         try:
             staged_findings = audit_manifest(
@@ -534,24 +637,51 @@ def _atomic_publish_manifest(
             raise OrchestratorError("manifest exceeds the safe nesting limit") from exc
         if staged_findings or canonical_json(staged) != canonical:
             raise SecurityAbort("staged manifest failed its security audit")
-        os.replace(stage_file, target)
+
+        # Recheck the entry immediately before replacement. Rename replaces a
+        # symlink entry itself and never follows it, while this check preserves
+        # the established policy of rejecting symlink/non-regular destinations.
+        validate_destination()
+        os.replace(
+            stage_file_name,
+            target.name,
+            src_dir_fd=staging_fd,
+            dst_dir_fd=parent_fd,
+        )
+        staged_file_created = False
         try:
-            directory_fd = os.open(parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-            try:
-                os.fsync(directory_fd)
-            finally:
-                os.close(directory_fd)
+            os.fsync(parent_fd)
         except OSError:
-            # The replacement is already atomic. Directory fsync is best effort
-            # on filesystems that do not support it.
+            # Replacement is atomic; directory fsync is best effort on filesystems
+            # that do not support it.
             pass
     except OrchestratorError:
         raise
     except (OSError, SanitizationError, UnicodeError) as exc:
         raise OrchestratorError("manifest could not be staged or published safely") from exc
     finally:
-        if staging_dir is not None:
-            shutil.rmtree(staging_dir, ignore_errors=True)
+        # Clean the private staging entry through the already-open descriptors.
+        # Never resolve the project or staging paths again during cleanup.
+        if staging_fd is not None:
+            if staged_file_created:
+                try:
+                    os.unlink("sava-manifest.json", dir_fd=staging_fd)
+                except OSError:
+                    pass
+            try:
+                os.close(staging_fd)
+            except OSError:
+                pass
+        if staging_name is not None and parent_fd is not None:
+            try:
+                os.rmdir(staging_name, dir_fd=parent_fd)
+            except OSError:
+                pass
+        if parent_fd is not None:
+            try:
+                os.close(parent_fd)
+            except OSError:
+                pass
 
 
 def _call_collect(module: ModuleType, context: Mapping[str, Any]) -> tuple[dict[str, Any], int, str]:
