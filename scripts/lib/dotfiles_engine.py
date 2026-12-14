@@ -20,6 +20,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping, Sequence
 
 try:
+    from .json_safety import parse_json_bytes, read_bounded_regular_file
     from .sanitizer import (
         SanitizationError,
         audit_value,
@@ -28,6 +29,7 @@ try:
     )
     from .policy_config import PolicyConfigError, PolicyConfigMissing, load_sync_config
 except ImportError:  # Running the file directly from scripts/lib.
+    from json_safety import parse_json_bytes, read_bounded_regular_file
     from sanitizer import SanitizationError, audit_value, load_rules, sanitize_text
     from policy_config import PolicyConfigError, PolicyConfigMissing, load_sync_config
 
@@ -688,6 +690,7 @@ def apply_files(
 if __name__ == "__main__":
     import argparse
     import json
+    import sys
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", type=Path, help="apply a JSON array of dotfile entries")
@@ -700,7 +703,11 @@ if __name__ == "__main__":
         if not arguments.home:
             raise DotfileEngineError("home directory is unavailable")
         if arguments.apply:
-            payload = json.loads(arguments.apply.read_text(encoding="utf-8"))
+            try:
+                document = parse_json_bytes(read_bounded_regular_file(arguments.apply))
+            except ValueError as exc:
+                raise DotfileEngineError("dotfile input could not be read safely") from exc
+            payload = document
             if isinstance(payload, Mapping):
                 payload = payload.get("dotfiles")
             result = apply_files(payload, arguments.home, dry_run=arguments.dry_run, sync_path=arguments.sync, rules_path=arguments.rules)
@@ -708,5 +715,5 @@ if __name__ == "__main__":
         else:
             parser.error("choose --apply FILE")
     except (OSError, UnicodeError, ValueError, SanitizationError):
-        print("sava: dotfile operation could not be completed safely", file=__import__("sys").stderr)
+        print("sava: dotfile operation could not be completed safely", file=sys.stderr)
         raise SystemExit(2)

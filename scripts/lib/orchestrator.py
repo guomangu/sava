@@ -18,7 +18,6 @@ from __future__ import annotations
 import argparse
 import getpass
 import importlib.util
-import json
 import os
 import platform
 import pwd
@@ -40,6 +39,14 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 try:
+    from scripts.lib.json_safety import (
+        JsonSafetyError,
+        MAX_JSON_BYTES,
+        MAX_JSON_CONTAINERS,
+        parse_json_bytes,
+        read_bounded_regular_file,
+        validate_container_depth,
+    )
     from scripts.lib.runtime import make_command_runner
     from scripts.lib.policy_config import load_sync_config
     from scripts.lib.sanitizer import (
@@ -52,6 +59,14 @@ try:
         sanitize_value,
     )
 except ImportError:  # Running from a packaged copy with scripts/ on sys.path.
+    from json_safety import (
+        JsonSafetyError,
+        MAX_JSON_BYTES,
+        MAX_JSON_CONTAINERS,
+        parse_json_bytes,
+        read_bounded_regular_file,
+        validate_container_depth,
+    )
     from runtime import make_command_runner
     from policy_config import load_sync_config
     from sanitizer import (
@@ -83,8 +98,8 @@ MODULE_FILE_NAMES = {
 }
 DEFAULT_MODULE_ORDER = tuple(MODULE_FILE_NAMES)
 STATUS_BY_CODE = {0: "OK", 10: "SKIPPED", 20: "PARTIAL", 1: "FAILED"}
-MAX_MANIFEST_BYTES = 16 * 1024 * 1024
-MAX_MANIFEST_NESTING_DEPTH = 128
+MAX_MANIFEST_BYTES = MAX_JSON_BYTES
+MAX_MANIFEST_NESTING_DEPTH = MAX_JSON_CONTAINERS
 MAX_REPORT_BYTES = 1024 * 1024
 
 
@@ -376,86 +391,25 @@ def _manifest_path(project_root: Path, manifest_path: str | os.PathLike[str] | N
 
 
 def _read_regular_file(path: Path, *, max_bytes: int = MAX_MANIFEST_BYTES) -> bytes:
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-    descriptor: int | None = None
     try:
-        descriptor = os.open(path, flags)
-        metadata = os.fstat(descriptor)
-        if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > max_bytes:
-            raise OrchestratorError("manifest is not a regular file or exceeds the size limit")
-        chunks: list[bytes] = []
-        total = 0
-        while True:
-            block = os.read(descriptor, min(65536, max_bytes + 1 - total))
-            if not block:
-                break
-            chunks.append(block)
-            total += len(block)
-            if total > max_bytes:
-                raise OrchestratorError("manifest exceeds the configured size limit")
-        return b"".join(chunks)
-    except OrchestratorError:
-        raise
-    except OSError as exc:
+        return read_bounded_regular_file(path, max_bytes=max_bytes)
+    except JsonSafetyError as exc:
         raise OrchestratorError("manifest could not be read safely") from exc
-    finally:
-        if descriptor is not None:
-            os.close(descriptor)
-
-
-def _json_no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise OrchestratorError("manifest contains duplicate JSON keys")
-        result[key] = value
-    return result
 
 
 def _validate_manifest_depth(value: Any) -> None:
-    """Reject deeply nested containers before recursive validation/serialization.
+    """Reject deeply nested containers before recursive validation/serialization."""
 
-    The root object is depth 1. Only JSON objects and arrays add a nesting
-    level; scalar values do not. Iterators keep auxiliary memory bounded by
-    the current nesting depth, even for wide arrays or objects.
-    """
-
-    if not isinstance(value, (dict, list)):
-        return
-
-    def children(container: dict[str, Any] | list[Any]):
-        return container.values() if isinstance(container, dict) else container
-
-    stack = [(iter(children(value)), 1)]
-    while stack:
-        iterator, depth = stack[-1]
-        try:
-            child = next(iterator)
-        except StopIteration:
-            stack.pop()
-            continue
-        if isinstance(child, (dict, list)):
-            child_depth = depth + 1
-            if child_depth > MAX_MANIFEST_NESTING_DEPTH:
-                raise OrchestratorError("manifest exceeds the safe nesting limit")
-            stack.append((iter(children(child)), child_depth))
+    try:
+        validate_container_depth(value, max_containers=MAX_MANIFEST_NESTING_DEPTH)
+    except JsonSafetyError as exc:
+        raise OrchestratorError("manifest exceeds the safe nesting limit") from exc
 
 
 def _parse_manifest(data: bytes) -> dict[str, Any]:
     try:
-        text = data.decode("utf-8", errors="strict")
-        value = json.loads(
-            text,
-            object_pairs_hook=_json_no_duplicates,
-            parse_constant=lambda _value: (_ for _ in ()).throw(OrchestratorError("manifest contains a non-finite value")),
-        )
-    except OrchestratorError:
-        raise
-    except RecursionError as exc:
-        # The standard JSON decoder can hit Python's recursion limit before
-        # the iterative manifest-depth check gets a parsed value to inspect.
-        raise OrchestratorError("manifest exceeds the safe nesting limit") from exc
-    except (UnicodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
+        value = parse_json_bytes(data, max_containers=MAX_MANIFEST_NESTING_DEPTH)
+    except JsonSafetyError as exc:
         raise OrchestratorError("manifest is not valid UTF-8 JSON") from exc
     if not isinstance(value, dict):
         raise OrchestratorError("manifest root must be an object")
@@ -493,9 +447,16 @@ def _load_manifest_file(path: Path, sync: dict[str, Any], rules: dict[str, Any])
     try:
         # A portable aggregate can be larger than any individual source
         # configuration file; it has its own independent size ceiling.
-        max_bytes = sync.get("runtime", {}).get("max_manifest_bytes", MAX_MANIFEST_BYTES)
+        runtime = sync.get("runtime")
+        max_bytes = (
+            runtime.get("max_manifest_bytes", MAX_MANIFEST_BYTES)
+            if isinstance(runtime, Mapping)
+            else MAX_MANIFEST_BYTES
+        )
         if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
             max_bytes = MAX_MANIFEST_BYTES
+        else:
+            max_bytes = min(max_bytes, MAX_MANIFEST_BYTES)
         data = _read_regular_file(path, max_bytes=max_bytes)
         manifest = _parse_manifest(data)
         order = _validate_manifest(manifest, sync, rules)
