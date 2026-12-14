@@ -115,6 +115,8 @@ class E2EGitSnapshotTests(unittest.TestCase):
             "printf '%s\\n' \"$*\" >> \"$SAVA_PODMAN_TRACE\"\n"
             "if [ \"$1\" = info ]; then printf 'true\\n'; exit 0; fi\n"
             "if [ \"$1\" = unshare ]; then printf 'fake namespace error\\n' >&2; exit \"${SAVA_PODMAN_UNSHARE_STATUS:-0}\"; fi\n"
+            "if [ \"$1\" = container ] && [ \"$2\" = exists ]; then exit 1; fi\n"
+            "if [ \"$1\" = image ] && [ \"$2\" = exists ]; then exit 1; fi\n"
             "if [ \"$1\" = pull ]; then exit 42; fi\n"
             "exit 0\n",
             encoding="utf-8",
