@@ -32,18 +32,18 @@ def read_bounded_regular_file(
     max_bytes: int = MAX_JSON_BYTES,
     distinguish_missing: bool = False,
 ) -> bytes:
-    """Read a regular file without following symlinks in any path component.
+    """Read a bounded regular file without following any path symlinks.
 
     The descriptor walk is relative to already-open directories, so a link in
     the path cannot redirect a later component. The byte limit is checked both
     against the initial metadata and while reading in case the file grows.
     With ``distinguish_missing=True``, a genuinely absent path raises a generic
-    ``FileNotFoundError``; all unsafe or unsupported reads remain
-    ``JsonSafetyError``.
+    ``FileNotFoundError``; all unsafe or unsupported reads remain the existing
+    ``JsonSafetyError`` type.
     """
 
     if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
-        raise JsonSafetyError("JSON size limit is invalid")
+        raise JsonSafetyError("file size limit is invalid")
     if not isinstance(distinguish_missing, bool):
         raise JsonSafetyError("missing-file behavior is invalid")
 
@@ -58,7 +58,7 @@ def read_bounded_regular_file(
             not isinstance(flag, int) or flag == 0
             for flag in (nofollow_flag, directory_flag, nonblock_flag)
         ) or not isinstance(dir_fd_support, set) or os.open not in dir_fd_support:
-            raise JsonSafetyError("safe JSON file access is unavailable")
+            raise JsonSafetyError("safe file access is unavailable")
 
         candidate = Path(path)
         components = list(candidate.parts)
@@ -78,14 +78,14 @@ def read_bounded_regular_file(
 
         if candidate.is_absolute():
             if not components or components[0] != os.sep:
-                raise JsonSafetyError("JSON file path is invalid")
+                raise JsonSafetyError("file path is invalid")
             components = components[1:]
             directory_fd = os.open(os.sep, directory_flags)
         else:
             directory_fd = os.open(".", directory_flags)
 
         if not components or any(part in {"", ".", ".."} for part in components):
-            raise JsonSafetyError("JSON file path is invalid")
+            raise JsonSafetyError("file path is invalid")
 
         for component in components[:-1]:
             next_fd = os.open(component, directory_flags, dir_fd=directory_fd)
@@ -99,7 +99,7 @@ def read_bounded_regular_file(
 
         metadata = os.fstat(descriptor)
         if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > max_bytes:
-            raise JsonSafetyError("JSON input is not a regular file or exceeds its size limit")
+            raise JsonSafetyError("input is not a regular file or exceeds its size limit")
 
         data = bytearray()
         while True:
@@ -108,21 +108,21 @@ def read_bounded_regular_file(
                 break
             data.extend(block)
             if len(data) > max_bytes:
-                raise JsonSafetyError("JSON input exceeds its size limit")
+                raise JsonSafetyError("file exceeds its size limit")
         return bytes(data)
     except JsonSafetyError:
         raise
     except FileNotFoundError:
         if distinguish_missing:
-            # Keep the optional absence distinct without including its path.
-            raise FileNotFoundError("JSON file is absent") from None
-        raise JsonSafetyError("JSON file could not be read safely") from None
+            # Keep optional absence distinct without including its path.
+            raise FileNotFoundError("file is absent") from None
+        raise JsonSafetyError("file could not be read safely") from None
     except NotImplementedError:
-        raise JsonSafetyError("safe JSON file access is unavailable") from None
+        raise JsonSafetyError("safe file access is unavailable") from None
     except (OSError, TypeError, ValueError) as exc:
-        # Intentionally omit path and OS details; callers expose only a generic
-        # refusal to avoid leaking user supplied filenames or file contents.
-        raise JsonSafetyError("JSON file could not be read safely") from exc
+        # Intentionally omit path and OS details to avoid leaking filenames or
+        # file contents in diagnostics.
+        raise JsonSafetyError("file could not be read safely") from exc
     finally:
         if descriptor is not None:
             os.close(descriptor)
