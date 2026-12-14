@@ -437,11 +437,18 @@ def _render_tokens(
         _HOME_TOKEN: str(home),
         _USER_TOKEN: user,
         _HOST_TOKEN: hostname,
-        "{{XDG_CONFIG_HOME}}": os.environ.get("XDG_CONFIG_HOME", str(home / ".config")),
-        "{{XDG_DATA_HOME}}": os.environ.get("XDG_DATA_HOME", str(home / ".local/share")),
-        "{{XDG_CACHE_HOME}}": os.environ.get("XDG_CACHE_HOME", str(home / ".cache")),
-        "{{XDG_STATE_HOME}}": os.environ.get("XDG_STATE_HOME", str(home / ".local/state")),
     }
+    xdg_defaults = {
+        "{{XDG_CONFIG_HOME}}": ("XDG_CONFIG_HOME", ".config"),
+        "{{XDG_DATA_HOME}}": ("XDG_DATA_HOME", ".local/share"),
+        "{{XDG_CACHE_HOME}}": ("XDG_CACHE_HOME", ".cache"),
+        "{{XDG_STATE_HOME}}": ("XDG_STATE_HOME", ".local/state"),
+    }
+    for token, (name, fallback) in xdg_defaults.items():
+        configured = os.environ.get(name)
+        if not configured or not os.path.isabs(configured):
+            configured = str(home / fallback)
+        substitutions[token] = configured
     if fedora_version is not None:
         substitutions[_FEDORA_TOKEN] = str(fedora_version)
     marker_pattern = re.compile("|".join(re.escape(token) for token in substitutions))
