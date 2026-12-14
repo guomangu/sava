@@ -40,39 +40,32 @@ if [[ $dry_run == true ]]; then
     exit 1
 fi
 
-if ((EUID == 0)); then
-    # Root already executes this project, so PATH-based resolution also lets
-    # isolated tests provide a fake DNF without touching the host.
-    dnf_command=$(type -P dnf5 2>/dev/null || true)
-    if [[ -z $dnf_command ]]; then
-        dnf_command=$(type -P dnf 2>/dev/null || true)
-    fi
+# Resolve only the standard Fedora system paths. In particular, do not elevate
+# or execute a package-manager shim found earlier in a caller-controlled PATH.
+if [[ -x /usr/bin/dnf5 ]]; then
+    dnf_command=/usr/bin/dnf5
+elif [[ -x /usr/bin/dnf ]]; then
+    dnf_command=/usr/bin/dnf
 else
-    # Never elevate an executable resolved from the caller's PATH. Fedora
-    # installs DNF5 and its compatibility `dnf` command under /usr/bin.
-    if [[ -x /usr/bin/dnf5 ]]; then
-        dnf_command=/usr/bin/dnf5
-    elif [[ -x /usr/bin/dnf ]]; then
-        dnf_command=/usr/bin/dnf
-    else
-        dnf_command=
-    fi
+    dnf_command=
 fi
 if [[ -z $dnf_command ]]; then
     printf 'sava: Python 3.11+ is missing and no Fedora DNF command is available.\n' >&2
     exit 1
 fi
 
-# Keep the host's enabled repositories and signature-check policy unchanged.
-# DNF stdout/stderr may contain host-specific repository details, so expose only
-# a generic result. Never let sudo prompt from this unattended entry point.
+# Restrict bootstrap to Fedora's official `fedora` and `updates` repo IDs for
+# this transaction only; this does not change repository configuration. No
+# option overrides gpgcheck or imports keys, so each repo's existing signature
+# policy remains authoritative. DNF stdout/stderr may contain host-specific
+# details, so expose only a generic result. Never let sudo prompt here.
 if ((EUID == 0)); then
-    if ! "$dnf_command" install --assumeyes python3 </dev/null >/dev/null 2>&1; then
+    if ! "$dnf_command" --repo=fedora,updates install --assumeyes python3 </dev/null >/dev/null 2>&1; then
         printf 'sava: automatic installation of the required Python runtime failed.\n' >&2
         exit 1
     fi
 elif sudo_command=$(type -P sudo 2>/dev/null); then
-    if ! "$sudo_command" -n -- "$dnf_command" install --assumeyes python3 </dev/null >/dev/null 2>&1; then
+    if ! "$sudo_command" -n -- "$dnf_command" --repo=fedora,updates install --assumeyes python3 </dev/null >/dev/null 2>&1; then
         printf 'sava: automatic installation of the required Python runtime failed without prompting.\n' >&2
         exit 1
     fi
