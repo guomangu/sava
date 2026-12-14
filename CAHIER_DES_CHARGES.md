@@ -22,6 +22,7 @@ L’artefact de transfert est un seul fichier JSON, `sava-manifest.json`, avec u
 - Ne jamais exporter ou déployer comptes, identités utilisateur, mots de passe, cookies, trousseaux, clés privées, jetons, secrets ou chemins propres à la machine source. Les chemins personnels sont représentés par des jetons portables.
 - Passer chaque valeur textuelle exportée par l’assainisseur puis auditer le fichier déclaratif complet avant de le remplacer. Une alerte de secret ou d’identité bloque l’export.
 - Avant toute écriture sur la cible, préserver la configuration existante sous `~/.local/state/sava/backups/<timestamp>/`. Importer de façon idempotente et continuer après les éléments incompatibles, avec un rapport des écarts.
+- Pour restaurer les dotfiles, parcourir les répertoires à partir d’un descripteur du HOME; utiliser `dir_fd` et `O_NOFOLLOW` pour la cible, le backup et le remplacement atomique. Si les capacités POSIX requises manquent, échouer fermé sans opération de repli par chemins absolus. Un échange d’un composant contre un lien après ouverture du répertoire ne redirige pas les opérations fd-relatives; cela ne rend pas toute l’arborescence transactionnelle et ne couvre pas tous les renames/déplacements concurrents. [Python 3.11 `os`](https://docs.python.org/3.11/library/os.html)
 
 ## Référence détaillée
 
