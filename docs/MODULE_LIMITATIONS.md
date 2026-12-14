@@ -89,6 +89,36 @@ aux questions sans interaction.
 | Dépôts Git / Topgrade | Seules les destinations de dépôts déclarées dans la configuration Topgrade explicitement autorisée sont conservées. Sava ne collecte ni origine distante ni contenu, et ne clone rien. Sans origine publique approuvée, une destination absente sur la cible reste déclarative et l’import peut être `PARTIAL`. |
 | Extras système | Peut collecter les noms des unités user activées (`.service`, `.socket`, `.timer`) et les noms de polices, jamais les fichiers de polices. Les fichiers `.service`/`.socket`/`.timer` ne sont lus que depuis `.config/systemd/user/<nom>` et si le chemin exact est présent dans `modules.system_extras.user_unit_file_allow` **et** `dotfiles.allow`. Il n’y a pas de découverte automatique; les deux listes sont vides par défaut. L’import peut exécuter `systemctl --user enable` pour une unité déclarée, jamais `start`. Les firmwares sont exclus. |
 
+### Réponses du service d’extensions GNOME
+
+Les réponses d’API de compatibilité et d’archive disposent chacune d’un budget
+total de 60 secondes, compté depuis l’ouverture jusqu’à la fin de lecture. Le
+délai existant de 20 secondes reste la limite d’une opération bloquante. Le
+corps est lu par fragments de 64 Kio; avant chaque lecture, le délai socket est
+réglé sur le temps restant et l’horloge monotone est contrôlée de nouveau après
+la lecture. Cela arrête un flux de corps qui avance lentement mais dépasse le
+budget. Les plafonds de taille restent appliqués; le code vérifie toujours le
+HTTPS, l’hôte officiel et chaque redirection, puis ferme la réponse même après
+une erreur. Une expiration produit un diagnostic générique et l’extension rend
+GNOME `PARTIAL`; les autres modules continuent.
+
+Il ne s’agit pas d’une garantie de délai absolue au niveau système. La valeur
+de `urllib`/socket limite chaque opération bloquante, et l’ouverture traite les
+en-têtes en interne avant que le code puisse contrôler l’horloge. Une résolution
+DNS lente, une suite d’opérations d’en-tête qui progresse, ou une E/S noyau
+non interruptible peut donc dépasser le budget avant le prochain point de
+contrôle Python. Au retour, une réponse dont l’échéance est passée est rejetée
+avec un message générique; Sava ne prétend pas pouvoir interrompre tout appel
+du système d’exploitation à l’échéance.
+
+Références : [`urllib.request` Python 3.11](https://docs.python.org/3.11/library/urllib.request.html)
+décrit le timeout comme une durée en secondes par opération bloquante;
+[`socket.settimeout`](https://docs.python.org/3.11/library/socket.html#socket.socket.settimeout)
+porte sur les opérations socket bloquantes, et la
+[source CPython 3.11 `HTTPResponse`](https://github.com/python/cpython/blob/3.11/Lib/http/client.py)
+montre que `read()` délègue à son flux et que la lecture chunked peut parcourir
+plusieurs fragments.
+
 Chaque commande enfant `mise` reçoit `MISE_SAFE=1` et `MISE_NO_ENV=1` sans reprendre les valeurs de l’environnement parent. Ces réglages empêchent les commandes de Sava de charger l’environnement mise et ses hooks. Ils ne constituent pas une sandbox pour les scripts de construction associés aux versions/backends installés; le contenu des sources et toolchains reste soumis à la confiance accordée aux distributions de ces outils. Voir les [précautions de sécurité mise](https://mise.jdx.dev/security.html), la documentation des [environnements](https://mise.jdx.dev/environments/) et des [hooks](https://mise.jdx.dev/hooks.html).
 
 Les allowlists vides Quadlet et systemd user sont intentionnelles : pour inclure
