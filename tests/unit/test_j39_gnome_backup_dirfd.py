@@ -252,7 +252,7 @@ class GnomeBackupDirfdTests(unittest.TestCase):
             self.assertTrue(any(argv[:2] == ["dconf", "write"] for argv in calls))
             self.assertEqual(install.call_count, 1)
 
-    def test_backup_creation_does_not_depend_on_file_fstat(self) -> None:
+    def test_file_fstat_failure_blocks_import_and_leaves_no_partial_contents(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             home = Path(temp_dir) / "fixture-home"
             home.mkdir(mode=0o700)
@@ -280,15 +280,18 @@ class GnomeBackupDirfdTests(unittest.TestCase):
                         code, detail = self._apply(home, calls)
 
             self.assertTrue(parse_finished)
-            self.assertEqual(post_parse_fstat_calls, [])
+            self.assertEqual(len(post_parse_fstat_calls), 1)
             self.assertNotIn(_ERROR_MARKER, detail)
-            self.assertEqual(code, 0, detail)
+            self.assertEqual(code, 20, detail)
+            self.assertIn("GNOME restore incomplete", detail)
+            self.assertFalse(any(argv[:2] == ["dconf", "write"] for argv in calls))
+            self.assertEqual(install.call_count, 0)
 
             backups = self._backup_files(home)
-            self.assertEqual(len(backups), 1)
-            self.assertEqual(backups[0].read_text(encoding="utf-8"), _DUMP)
-            self.assertEqual(stat.S_IMODE(backups[0].stat().st_mode), 0o600)
-            self.assertEqual(install.call_count, 1)
+            self.assertLessEqual(len(backups), 1)
+            if backups:
+                self.assertEqual(backups[0].stat().st_size, 0)
+                self.assertEqual(stat.S_IMODE(backups[0].stat().st_mode), 0o600)
 
     def test_missing_dir_fd_capability_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
