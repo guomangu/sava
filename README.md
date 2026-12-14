@@ -177,6 +177,30 @@ versions de cet outil n’est installée et le module reste `PARTIAL`.
 Voir la [sémantique des requêtes mise](https://mise.jdx.dev/dev-tools/versions.html)
 et la [référence du lockfile](https://mise.jdx.dev/dev-tools/mise-lock-reference.html).
 
+La configuration globale mise `~/.config/mise/config.toml` est traitée comme
+du TOML, pas comme du texte libre. L’export reconstruit uniquement `[tools]`
+avec les noms et demandes de version simples pris en charge, ainsi que
+`[settings].color` lorsqu’il s’agit d’un booléen. L’ordre des listes est
+préservé; un outil contenant une valeur non portable est omis en entier. Les
+sections et champs exécutables, privés ou inconnus (`[env]`, `[vars]`, hooks,
+tasks, includes, aliases et options d’outils, entre autres) ne sont jamais
+transférés. Les éléments sûrs restent exportables, mais toute omission rend le
+module `PARTIAL` avec un diagnostic générique. À l’import, Sava revalide cette
+entrée : un TOML qui contient un élément exclu est refusé sans backup ni
+écriture de cette configuration, tandis que les autres dotfiles autorisés
+continuent.
+
+Les commandes `mise` lancées par Sava reçoivent `MISE_SAFE=1` et
+`MISE_NO_ENV=1`, indépendamment des valeurs héritées du processus parent. Cela
+désactive les hooks et le chargement d’environnement mise pendant ces
+commandes. Ce mode ne sandboxe pas les scripts de construction exécutés par
+les outils installés; les versions et backends de source arbitraires restent
+donc hors de la garantie. Voir la documentation mise sur la
+[sécurité](https://mise.jdx.dev/security.html), les
+[variables d’environnement](https://mise.jdx.dev/environments/) et les
+[hooks](https://mise.jdx.dev/hooks.html), ainsi que la référence des
+[réglages](https://mise.jdx.dev/configuration/settings.html).
+
 Un mode `--dry-run` ne publie pas de manifeste et n’écrit pas de rapport, même
 si son code est `20`. Pour traiter explicitement un export partiel dans un
 script shell, capturez le code avant de l’interpréter :
