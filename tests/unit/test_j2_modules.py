@@ -529,6 +529,10 @@ class DnfModuleTests(unittest.TestCase):
                 ("enabled defaults to true", valid.replace("enabled: 1\n", "", 1)),
                 ("pkg_gpgcheck alone", valid.replace("gpgcheck: 1\n", "", 1)),
                 ("gpgcheck fallback", valid.replace("pkg_gpgcheck: 1\n", "", 1)),
+                (
+                    "pkg_gpgcheck takes precedence over disabled gpgcheck",
+                    valid.replace("gpgcheck: 1\n", "gpgcheck: 0\n", 1),
+                ),
             )
 
             for label, config in accepted_configs:
