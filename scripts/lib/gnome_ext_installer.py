@@ -217,7 +217,8 @@ def _extension_download_url(info: Any, uuid: str, shell_version: str) -> str:
 def _validate_zip(data: bytes, expected_uuid: str, shell_version: str) -> None:
     if not data or len(data) > _MAX_ZIP_BYTES:
         raise ExtensionInstallError("Archive d’extension invalide ou trop volumineuse.")
-    metadata_files: list[bytes] = []
+    metadata_entry: zipfile.ZipInfo | None = None
+    metadata_bytes: bytes | None = None
     try:
         import io
 
@@ -259,16 +260,31 @@ def _validate_zip(data: bytes, expected_uuid: str, shell_version: str) -> None:
                 if entry.compress_size and entry.file_size / entry.compress_size > 200:
                     raise ExtensionInstallError("Archive d’extension trop compressée.")
                 if path.name == "metadata.json":
-                    if path.parts != ("metadata.json",) or len(metadata_files) >= 1:
+                    if path.parts != ("metadata.json",) or metadata_entry is not None:
                         raise ExtensionInstallError("Métadonnées d’extension ambiguës.")
-                    metadata_files.append(archive.read(entry))
+                    metadata_entry = entry
+            if metadata_entry is None:
+                raise ExtensionInstallError("Métadonnées d’extension absentes.")
+            # Validate every member, not only metadata.json, before passing the
+            # original archive to GNOME's separate ZIP reader. The central
+            # directory has already been checked against byte/member quotas.
+            try:
+                bad_member = archive.testzip()
+            except Exception as exc:
+                # Archives come from the network and readers may raise
+                # different exceptions for malformed local headers/data.
+                raise ExtensionInstallError("Archive d’extension invalide.") from exc
+            if bad_member is not None:
+                # Do not expose the untrusted archive member name in reports.
+                raise ExtensionInstallError("Archive d’extension invalide.")
+            metadata_bytes = archive.read(metadata_entry)
     except ExtensionInstallError:
         raise
-    except (OSError, zipfile.BadZipFile, RuntimeError, ValueError) as exc:
+    except (EOFError, OSError, zipfile.BadZipFile, RuntimeError, ValueError) as exc:
         raise ExtensionInstallError("Archive d’extension invalide.") from exc
-    if len(metadata_files) != 1:
+    if metadata_bytes is None:
         raise ExtensionInstallError("Métadonnées d’extension absentes.")
-    metadata = _parse_json_bounded(metadata_files[0])
+    metadata = _parse_json_bounded(metadata_bytes)
     if not isinstance(metadata, dict) or metadata.get("uuid") != expected_uuid:
         raise ExtensionInstallError("L’archive ne correspond pas à l’extension demandée.")
     supported = metadata.get("shell-version")
