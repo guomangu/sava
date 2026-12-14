@@ -103,7 +103,7 @@ sava_require_supported_platform() {
 
 sava_python_supported() {
     command -v python3 >/dev/null 2>&1 || return 1
-    python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' </dev/null >/dev/null 2>&1
+    python3 -I -S -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' </dev/null >/dev/null 2>&1
 }
 
 sava_bash_supported() {
@@ -112,7 +112,7 @@ sava_bash_supported() {
 
 sava_network_available() {
     sava_python_supported || return 1
-    python3 -c 'from urllib.request import Request, urlopen; request = Request("https://fedoraproject.org/", method="HEAD", headers={"User-Agent": "sava/0.1"}); response = urlopen(request, timeout=4); response.close()' </dev/null >/dev/null 2>&1
+    python3 -I -S -c 'from urllib.request import Request, urlopen; request = Request("https://fedoraproject.org/", method="HEAD", headers={"User-Agent": "sava/0.1"}); response = urlopen(request, timeout=4); response.close()' </dev/null >/dev/null 2>&1
 }
 
 sava_noninteractive_sudo_available() {
