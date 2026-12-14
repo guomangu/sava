@@ -46,9 +46,76 @@ mkdir -p "$CONTEXT" "$TRANSFER"
 cleanup() {
     status=$?
     trap - EXIT INT TERM
-    podman rm -f "$SOURCE_CONTAINER" "$TARGET_CONTAINER" >/dev/null 2>&1 || true
-    podman image rm -f "$SOURCE_IMAGE" "$TARGET_IMAGE" >/dev/null 2>&1 || true
-    rm -rf -- "$TMP_DIR"
+    cleanup_failed=0
+
+    for container in "$SOURCE_CONTAINER" "$TARGET_CONTAINER"; do
+        if podman container exists "$container" >/dev/null 2>&1; then
+            if ! podman rm -f "$container" >/dev/null 2>&1; then
+                printf 'E2E CLEANUP FAILED: could not remove temporary container %s.\n' "$container" >&2
+                cleanup_failed=1
+            fi
+        else
+            probe_status=$?
+            if [[ $probe_status -ne 1 ]]; then
+                printf 'E2E CLEANUP FAILED: could not verify temporary container %s.\n' "$container" >&2
+                cleanup_failed=1
+            fi
+        fi
+
+        if podman container exists "$container" >/dev/null 2>&1; then
+            printf 'E2E CLEANUP FAILED: temporary container %s remains.\n' "$container" >&2
+            cleanup_failed=1
+        else
+            probe_status=$?
+            if [[ $probe_status -ne 1 ]]; then
+                printf 'E2E CLEANUP FAILED: could not verify removal of temporary container %s.\n' "$container" >&2
+                cleanup_failed=1
+            fi
+        fi
+    done
+
+    for image in "$SOURCE_IMAGE" "$TARGET_IMAGE"; do
+        if podman image exists "$image" >/dev/null 2>&1; then
+            if ! podman image rm -f "$image" >/dev/null 2>&1; then
+                printf 'E2E CLEANUP FAILED: could not remove temporary image tag %s.\n' "$image" >&2
+                cleanup_failed=1
+            fi
+        else
+            probe_status=$?
+            if [[ $probe_status -ne 1 ]]; then
+                printf 'E2E CLEANUP FAILED: could not verify temporary image tag %s.\n' "$image" >&2
+                cleanup_failed=1
+            fi
+        fi
+
+        if podman image exists "$image" >/dev/null 2>&1; then
+            printf 'E2E CLEANUP FAILED: temporary image tag %s remains.\n' "$image" >&2
+            cleanup_failed=1
+        else
+            probe_status=$?
+            if [[ $probe_status -ne 1 ]]; then
+                printf 'E2E CLEANUP FAILED: could not verify removal of temporary image tag %s.\n' "$image" >&2
+                cleanup_failed=1
+            fi
+        fi
+    done
+
+    if [[ -e $TMP_DIR || -L $TMP_DIR ]]; then
+        if ! rm -rf -- "$TMP_DIR"; then
+            printf 'E2E CLEANUP FAILED: could not remove temporary directory %s.\n' "${TMP_DIR##*/}" >&2
+            cleanup_failed=1
+        fi
+    fi
+    if [[ -e $TMP_DIR || -L $TMP_DIR ]]; then
+        printf 'E2E CLEANUP FAILED: temporary directory %s remains.\n' "${TMP_DIR##*/}" >&2
+        cleanup_failed=1
+    fi
+
+    if [[ $cleanup_failed -ne 0 ]]; then
+        status=1
+    elif [[ $status -eq 0 ]]; then
+        printf 'E2E PASS: Fedora 44 export → Fedora 45 import; commit %s; manifest audit, HOME token, dry-run, backup, idempotence, and cleanup verified.\n' "$TESTED_COMMIT"
+    fi
     exit "$status"
 }
 trap cleanup EXIT
@@ -213,5 +280,3 @@ backup_count_after=$(podman exec "$TARGET_CONTAINER" find /home/bob/.local/state
     -type f -path '*/.config/zed/settings.json' | wc -l)
 [[ $first_hash == "$second_hash" ]] || fail 'Repeated import changed the already-restored settings.'
 [[ $backup_count_before == "$backup_count_after" ]] || fail 'Repeated import created a duplicate backup.'
-
-printf 'E2E PASS: Fedora 44 export → Fedora 45 import; commit %s; manifest audit, HOME token, dry-run, backup, idempotence, and cleanup verified.\n' "$TESTED_COMMIT"
