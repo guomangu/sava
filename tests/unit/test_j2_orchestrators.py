@@ -178,7 +178,7 @@ class OrchestratorCliTests(unittest.TestCase):
 
             self.assertEqual(result.returncode, 1)
             self.assertFalse(trace.exists())
-            self.assertIn("Python 3.11+ is required", result.stderr)
+            self.assertIn("dry-run will not install packages", result.stderr)
             self.assertNotIn("DNF", result.stderr)
 
     def _run_install_with_fake_runtime(
