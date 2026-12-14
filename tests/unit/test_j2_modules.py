@@ -879,11 +879,50 @@ class GnomeModuleTests(unittest.TestCase):
 @unittest.skipIf(gnome_ext_installer is None, "GNOME extension installer is not integrated yet")
 class GnomeExtensionInstallerTests(unittest.TestCase):
     @staticmethod
-    def _zip_for(uuid: str, *, name: str = "metadata.json") -> bytes:
+    def _zip_for(
+        uuid: str,
+        *,
+        name: str = "metadata.json",
+        metadata: dict[str, object] | None = None,
+    ) -> bytes:
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as archive:
-            archive.writestr(name, json.dumps({"uuid": uuid, "shell-version": ["50"]}))
+            document = metadata or {"uuid": uuid, "shell-version": ["50"]}
+            archive.writestr(name, json.dumps(document))
         return buffer.getvalue()
+
+    @staticmethod
+    def _deep_value(depth: int, sentinel: str) -> object:
+        value: object = sentinel
+        for _ in range(depth):
+            value = [value]
+        return value
+
+    @staticmethod
+    def _opener(api_body: bytes, archive_body: bytes):
+        class Response:
+            def __init__(self, url: str, body: bytes) -> None:
+                self.url = url
+                self.body = body
+                self.headers = {"Content-Length": str(len(body))}
+
+            def geturl(self) -> str:
+                return self.url
+
+            def read(self, limit: int) -> bytes:
+                return self.body[:limit]
+
+        class Opener:
+            def __init__(self) -> None:
+                self.urls: list[str] = []
+
+            def open(self, request: object, timeout: int) -> Response:
+                url = request.full_url
+                self.urls.append(url)
+                body = api_body if "/extension-info/" in url else archive_body
+                return Response(url, body)
+
+        return Opener()
 
     def test_installs_only_compatible_official_archive_and_sets_enabled_state(self) -> None:
         uuid = "sample-extension@example.invalid"
@@ -1023,6 +1062,139 @@ class GnomeExtensionInstallerTests(unittest.TestCase):
         )
         self.assertEqual(code, 20)
         self.assertEqual(commands, [["gnome-extensions", "info", uuid]])
+
+    def test_rejects_deep_api_json_without_downloading_or_installing(self) -> None:
+        uuid = "sample-extension@example.invalid"
+        sentinel = "synthetic-private-api-value"
+        nested = self._deep_value(gnome_ext_installer._MAX_JSON_DEPTH, sentinel)
+        api_body = json.dumps(
+            {
+                "uuid": uuid,
+                "shell_version_map": {"50": {"pk": 17}},
+                "unused": nested,
+            }
+        ).encode("utf-8")
+        archive = self._zip_for(uuid)
+        self.assertLess(len(api_body), gnome_ext_installer._MAX_JSON_BYTES)
+        self.assertLess(len(archive), gnome_ext_installer._MAX_ZIP_BYTES)
+        opener = self._opener(api_body, archive)
+        commands: list[list[str]] = []
+
+        def command_runner(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            commands.append(list(argv))
+            return subprocess.CompletedProcess(argv, 1, "", "")
+
+        code, detail = gnome_ext_installer.install_extension(
+            uuid,
+            "50.6",
+            command_runner=command_runner,
+            opener=opener,
+        )
+
+        self.assertEqual(code, 20)
+        self.assertEqual(len(opener.urls), 1)
+        self.assertEqual(commands, [["gnome-extensions", "info", uuid]])
+        self.assertNotIn(sentinel, detail)
+        self.assertNotIn("extensions.gnome.org", detail)
+
+    def test_rejects_deep_archive_metadata_without_installing_or_enabling(self) -> None:
+        uuid = "sample-extension@example.invalid"
+        sentinel = "synthetic-private-archive-value"
+        nested = self._deep_value(gnome_ext_installer._MAX_JSON_DEPTH, sentinel)
+        api_body = json.dumps(
+            {
+                "uuid": uuid,
+                "shell_version_map": {
+                    "50": {"pk": 17, "download_url": f"/download-extension/{uuid}.shell-extension.zip"}
+                },
+            }
+        ).encode("utf-8")
+        archive = self._zip_for(
+            uuid,
+            metadata={"uuid": uuid, "shell-version": ["50"], "unused": nested},
+        )
+        self.assertLess(len(api_body), gnome_ext_installer._MAX_JSON_BYTES)
+        self.assertLess(len(archive), gnome_ext_installer._MAX_ZIP_BYTES)
+        opener = self._opener(api_body, archive)
+        commands: list[list[str]] = []
+
+        def command_runner(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            commands.append(list(argv))
+            return subprocess.CompletedProcess(argv, 1, "", "")
+
+        code, detail = gnome_ext_installer.install_extension(
+            uuid,
+            "50.6",
+            command_runner=command_runner,
+            opener=opener,
+        )
+
+        self.assertEqual(code, 20)
+        self.assertEqual(len(opener.urls), 2)
+        self.assertEqual(commands, [["gnome-extensions", "info", uuid]])
+        self.assertNotIn(sentinel, detail)
+        self.assertNotIn("extensions.gnome.org", detail)
+
+    def test_converts_json_parser_recursion_error_to_redacted_partial(self) -> None:
+        uuid = "sample-extension@example.invalid"
+        sentinel = "synthetic-private-recursion-value"
+        deeply_nested = b"[" * 2_000 + json.dumps(sentinel).encode("utf-8") + b"]" * 2_000
+        api_body = (
+            b'{"uuid":'
+            + json.dumps(uuid).encode("utf-8")
+            + b',"shell_version_map":{},"unused":'
+            + deeply_nested
+            + b"}"
+        )
+        archive = self._zip_for(uuid)
+        self.assertLess(len(api_body), gnome_ext_installer._MAX_JSON_BYTES)
+        opener = self._opener(api_body, archive)
+        commands: list[list[str]] = []
+
+        def command_runner(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            commands.append(list(argv))
+            return subprocess.CompletedProcess(argv, 1, "", "")
+
+        code, detail = gnome_ext_installer.install_extension(
+            uuid,
+            "50.6",
+            command_runner=command_runner,
+            opener=opener,
+        )
+
+        self.assertEqual(code, 20)
+        self.assertEqual(len(opener.urls), 1)
+        self.assertEqual(commands, [["gnome-extensions", "info", uuid]])
+        self.assertNotIn(sentinel, detail)
+
+    def test_rejects_duplicate_api_keys_before_archive_download(self) -> None:
+        uuid = "sample-extension@example.invalid"
+        sentinel = "synthetic-private-duplicate-value"
+        api_body = (
+            b'{"uuid":'
+            + json.dumps(uuid).encode("utf-8")
+            + b',"uuid":'
+            + json.dumps(sentinel).encode("utf-8")
+            + b',"shell_version_map":{"50":{"pk":17}}}'
+        )
+        opener = self._opener(api_body, self._zip_for(uuid))
+        commands: list[list[str]] = []
+
+        def command_runner(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            commands.append(list(argv))
+            return subprocess.CompletedProcess(argv, 1, "", "")
+
+        code, detail = gnome_ext_installer.install_extension(
+            uuid,
+            "50.6",
+            command_runner=command_runner,
+            opener=opener,
+        )
+
+        self.assertEqual(code, 20)
+        self.assertEqual(len(opener.urls), 1)
+        self.assertEqual(commands, [["gnome-extensions", "info", uuid]])
+        self.assertNotIn(sentinel, detail)
 
     def test_existing_extension_is_never_overwritten_or_downloaded(self) -> None:
         uuid = "sample-extension@example.invalid"
