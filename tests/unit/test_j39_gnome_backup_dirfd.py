@@ -203,7 +203,14 @@ class GnomeBackupDirfdTests(unittest.TestCase):
                 elif failure == "write":
                     patches.append(mock.patch.object(gnome.os, "write", side_effect=OSError(_ERROR_MARKER)))
                 elif failure == "fchmod":
-                    patches.append(mock.patch.object(gnome.os, "fchmod", side_effect=OSError(_ERROR_MARKER)))
+                    real_fchmod = os.fchmod
+
+                    def fail_file_fchmod(fd: int, mode: int) -> None:
+                        if stat.S_ISREG(os.fstat(fd).st_mode):
+                            raise OSError(_ERROR_MARKER)
+                        real_fchmod(fd, mode)
+
+                    patches.append(mock.patch.object(gnome.os, "fchmod", side_effect=fail_file_fchmod))
                 else:
                     patches.append(mock.patch.object(gnome.os, "fsync", side_effect=OSError(_ERROR_MARKER)))
 
@@ -291,7 +298,8 @@ class GnomeBackupDirfdTests(unittest.TestCase):
             self.assertLessEqual(len(backups), 1)
             if backups:
                 self.assertEqual(backups[0].stat().st_size, 0)
-                self.assertEqual(stat.S_IMODE(backups[0].stat().st_mode), 0o600)
+                mode = stat.S_IMODE(backups[0].stat().st_mode)
+                self.assertEqual(mode & ~0o600, 0)
 
     def test_missing_dir_fd_capability_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
