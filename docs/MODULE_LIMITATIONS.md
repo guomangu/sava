@@ -95,6 +95,22 @@ aux questions sans interaction.
 | Dépôts Git / Topgrade | Seules les destinations de dépôts déclarées dans la configuration Topgrade explicitement autorisée sont conservées. Sava ne collecte ni origine distante ni contenu, et ne clone rien. Sans origine publique approuvée, une destination absente sur la cible reste déclarative et l’import peut être `PARTIAL`. |
 | Extras système | Peut collecter les noms des unités user activées (`.service`, `.socket`, `.timer`) et les noms de polices, jamais les fichiers de polices. Les fichiers `.service`/`.socket`/`.timer` ne sont lus que depuis `.config/systemd/user/<nom>` et si le chemin exact est présent dans `modules.system_extras.user_unit_file_allow` **et** `dotfiles.allow`. Il n’y a pas de découverte automatique; les deux listes sont vides par défaut. L’import peut exécuter `systemctl --user enable` pour une unité déclarée, jamais `start`. Les firmwares sont exclus. |
 
+### Inventaires Go et RubyGems
+
+Chaque répertoire `GOPATH/bin` et `specifications` RubyGems est borné à 4 096
+entrées brutes. Le scan peut consommer une 4 097e entrée pour détecter un
+répertoire trop grand; dès sa détection, il ferme l’itérateur et omet le
+répertoire entier. Aucun résultat partiel de ce répertoire n’est conservé,
+quel que soit l’ordre arbitraire renvoyé par `os.scandir`; le module devient
+`PARTIAL`. Au seuil exact de 4 096 entrées ou en dessous, le scan est trié de
+façon déterministe et les plafonds de collecte s’appliquent normalement : Go
+retient au plus 256 candidats par répertoire et 512 au total; RubyGems conserve
+son plafond de 4 096 spécifications. Si un répertoire Go dépasse la limite,
+aucune commande `go version -m` n’est lancée pour ses entrées. Ce plafond borne
+le nombre d’entrées traitées, pas la durée des appels du système de fichiers.
+[Python 3.11 `os.scandir`](https://docs.python.org/3.11/library/os.html#os.scandir)
+précise que l’ordre de l’itérateur est arbitraire.
+
 ### Réponses du service d’extensions GNOME
 
 Les réponses d’API de compatibilité et d’archive disposent chacune d’un budget
@@ -148,10 +164,10 @@ n’est effectué. Les descripteurs gardent l’objet répertoire déjà ouvert 
 mesure ne rend pas l’import transactionnel et ne garantit pas le confinement
 contre tout renommage ou déplacement concurrent. [Python 3.11 `os`](https://docs.python.org/3.11/library/os.html)
 
-Les autres inventaires plafonnés signalent déjà `PARTIAL` lorsqu’ils tronquent
-des éléments : plus de 10 000 IDs d’extensions IDE, plus de 4 096 entrées de
-spécifications RubyGems, ou plus de 10 000 unités systemd/polices. Le nombre
-plafonné n’est jamais présenté comme un inventaire complet.
+Les autres inventaires plafonnés signalent aussi `PARTIAL` lorsqu’ils
+tronquent des éléments : plus de 10 000 IDs d’extensions IDE, ou plus de
+10 000 unités systemd/polices. Le nombre plafonné n’est jamais présenté comme
+un inventaire complet.
 
 ## Ce qui ne devient jamais un artefact
 
