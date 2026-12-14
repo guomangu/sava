@@ -834,6 +834,11 @@ def _inventory(
         )
         if lock_present:
             result["mise_lock_versions"] = lock_versions
+            if config_bad:
+                # The unreadable config cannot associate installed tools with
+                # requests, so keep them lock-aware and prevent latest fallback.
+                for name in result["mise_tools"]:
+                    result["mise_lock_versions"].setdefault(name, [])
             available.add("mise-lock")
         incomplete |= lock_bad
     if collect_asdf:
