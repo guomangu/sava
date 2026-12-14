@@ -67,7 +67,8 @@ aux questions sans interaction.
 [option DNF5 `--repo`](https://dnf5.readthedocs.io/en/stable/dnf5.8.html),
 [configuration DNF5](https://dnf5.readthedocs.io/en/stable/dnf5.conf.5.html),
 [GNU coreutils `timeout`](https://www.gnu.org/software/coreutils/manual/html_node/timeout-invocation.html),
-[paquets coreutils Fedora](https://packages.fedoraproject.org/pkgs/coreutils/coreutils-single/).
+[paquets coreutils Fedora](https://packages.fedoraproject.org/pkgs/coreutils/coreutils-single/),
+[issue DNF5 #2967](https://github.com/rpm-software-management/dnf5/issues/2967) (signalement d’un processus en état `D`; l’association faite avec un verrou RPM est discutée dans le fil).
 
 ## Limites par famille
 

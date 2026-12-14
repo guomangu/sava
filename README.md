@@ -67,7 +67,11 @@ grâces comprises. Un processus bloqué dans un état noyau non interruptible
 (`D`) peut survivre à ces signaux et dépasser ce délai. L’opération échoue de
 façon générique si `timeout` est absent ou si une commande dépasse son délai.
 Une interruption de DNF ne garantit pas le rollback des changements système
-déjà effectués. Fedora 44 et 45 fournissent cet
+déjà effectués. L’[issue amont DNF5 #2967](https://github.com/rpm-software-management/dnf5/issues/2967)
+rapporte un processus en état `D`; son auteur l’associe à une attente du verrou
+RPM, mais les mainteneurs questionnent si un verrou était effectivement tenu.
+Le signalement ne permet pas de généraliser ce comportement à DNF; l’état `D`
+reste le risque pertinent pour les signaux de terminaison. Fedora 44 et 45 fournissent cet
 utilitaire standard par coreutils ([GNU `timeout`](https://www.gnu.org/software/coreutils/manual/html_node/timeout-invocation.html),
 [paquets Fedora coreutils](https://packages.fedoraproject.org/pkgs/coreutils/coreutils-single/)).
 
