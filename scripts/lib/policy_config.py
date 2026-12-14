@@ -36,17 +36,53 @@ def validate_config_file_limit(value: Any) -> int:
     return value
 
 
-def _read_policy_document(path: str | os.PathLike[str], *, max_bytes: int) -> tuple[dict[str, Any], int]:
-    limit = validate_config_file_limit(max_bytes)
-    flags = (
+def _open_policy_path(path: str | os.PathLike[str]) -> int:
+    """Open a path without following symlinks in any path component."""
+
+    candidate = Path(path)
+    components = list(candidate.parts)
+    directory_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    file_flags = (
         os.O_RDONLY
         | getattr(os, "O_CLOEXEC", 0)
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
     )
+
+    if candidate.is_absolute():
+        if not components or components[0] != os.sep:
+            raise PolicyConfigError("Sava configuration path is invalid")
+        components = components[1:]
+        directory_fd = os.open(os.sep, directory_flags)
+    else:
+        directory_fd = os.open(".", directory_flags)
+
+    try:
+        if not components:
+            raise PolicyConfigError("Sava configuration path is not a regular file")
+
+        for component in components[:-1]:
+            next_fd = os.open(component, directory_flags, dir_fd=directory_fd)
+            previous_fd = directory_fd
+            directory_fd = next_fd
+            os.close(previous_fd)
+
+        return os.open(components[-1], file_flags, dir_fd=directory_fd)
+    finally:
+        os.close(directory_fd)
+
+
+def _read_policy_document(path: str | os.PathLike[str], *, max_bytes: int) -> tuple[dict[str, Any], int]:
+    limit = validate_config_file_limit(max_bytes)
     descriptor: int | None = None
     try:
-        descriptor = os.open(path, flags)
+        descriptor = _open_policy_path(path)
         metadata = os.fstat(descriptor)
         if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > limit:
             raise PolicyConfigError("Sava configuration is not a regular file or exceeds its size limit")
