@@ -277,6 +277,92 @@ class E2EGitSnapshotTests(unittest.TestCase):
             "cleanup must skip Podman probes while fixture names are still empty",
         )
 
+    def test_runner_cleans_partial_context_when_mkdir_fails(self) -> None:
+        e2e_dir = self.root / "tests" / "e2e"
+        e2e_dir.mkdir(parents=True)
+        for source in (PROJECT_ROOT / "tests" / "e2e" / "run_e2e.sh", SNAPSHOT_CHECK):
+            target = e2e_dir / source.name
+            shutil.copy2(source, target)
+        _git(self.root, "add", "tests/e2e/run_e2e.sh", "tests/e2e/git_snapshot.sh")
+        _git(self.root, "commit", "--quiet", "-m", "fixture E2E runner")
+        runner = e2e_dir / "run_e2e.sh"
+
+        outside = Path(self.temp_dir.name)
+        fake_bin = outside / "fake-bin"
+        fake_bin.mkdir()
+        podman_trace = outside / "podman-calls.log"
+        mkdir_trace = outside / "mkdir-path.log"
+        e2e_tmp = outside / "private-tmp-parent"
+        e2e_tmp.mkdir()
+
+        fake_podman = fake_bin / "podman"
+        fake_podman.write_text(
+            "#!/bin/sh\n"
+            "printf '%s\\n' \"$*\" >> \"$SAVA_PODMAN_TRACE\"\n"
+            "if [ \"$1\" = info ]; then printf 'true\\n'; exit 0; fi\n"
+            "if [ \"$1\" = unshare ]; then exit 0; fi\n"
+            "if [ \"$1\" = container ] && [ \"$2\" = exists ]; then exit 1; fi\n"
+            "if [ \"$1\" = image ] && [ \"$2\" = exists ]; then exit 1; fi\n"
+            "exit 91\n",
+            encoding="utf-8",
+        )
+        fake_podman.chmod(0o700)
+
+        fake_mkdir = fake_bin / "mkdir"
+        fake_mkdir.write_text(
+            "#!/bin/sh\n"
+            "if [ \"$1\" = -p ] && [ -n \"${2:-}\" ] && [ -n \"${3:-}\" ]; then\n"
+            "  /usr/bin/mkdir -p -- \"$2\"\n"
+            "  printf '%s\\n' \"$2\" > \"$SAVA_MKDIR_TRACE\"\n"
+            "  printf 'Synthetic mkdir fixture failure after creating the first path.\\n' >&2\n"
+            "  exit 73\n"
+            "fi\n"
+            "exit 74\n",
+            encoding="utf-8",
+        )
+        fake_mkdir.chmod(0o700)
+
+        environment = os.environ.copy()
+        environment.update(
+            {
+                "PATH": str(fake_bin) + os.pathsep + os.defpath,
+                "SAVA_PODMAN_TRACE": str(podman_trace),
+                "SAVA_MKDIR_TRACE": str(mkdir_trace),
+                "TMPDIR": str(e2e_tmp),
+            }
+        )
+        result = subprocess.run(
+            [str(runner)],
+            cwd=self.root,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 73, result.stderr)
+        self.assertIn("Synthetic mkdir fixture failure", output)
+        self.assertNotIn("E2E PASS", output)
+        self.assertNotIn(str(e2e_tmp), output)
+
+        created_context = Path(mkdir_trace.read_text(encoding="utf-8").strip())
+        self.assertEqual(created_context.name, "context")
+        temp_root = created_context.parent
+        self.assertTrue(temp_root.is_relative_to(e2e_tmp))
+        self.assertFalse(created_context.exists(), "EXIT cleanup left the partial context directory")
+        self.assertFalse((temp_root / "transfer").exists(), "fixture should fail before transfer creation")
+        self.assertFalse(temp_root.exists(), "EXIT cleanup left the E2E temporary root")
+        self.assertEqual(list(e2e_tmp.iterdir()), [], "EXIT cleanup left temporary artifacts")
+
+        podman_calls = podman_trace.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(podman_calls[:2], ["info --format {{.Host.Security.Rootless}}", "unshare true"])
+        self.assertFalse(
+            any(line.startswith(("pull ", "build ", "run ")) for line in podman_calls),
+            "runner invoked container operations after mkdir failed",
+        )
+
     def _assert_runner_redacts_build_failure(self, failing_release: str) -> None:
         e2e_dir = self.root / "tests" / "e2e"
         e2e_dir.mkdir(parents=True)
