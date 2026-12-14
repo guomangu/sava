@@ -1,0 +1,7 @@
+# User data and reports are generated next to the portable project.
+/sava-manifest.json
+/RESTORE_REPORT.md
+
+# Python bytecode created by running the standard-library test suite.
+__pycache__/
+*.py[cod]

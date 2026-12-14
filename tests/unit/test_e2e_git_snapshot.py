@@ -1,0 +1,180 @@
+from __future__ import annotations
+
+import subprocess
+import io
+import os
+import shutil
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+SNAPSHOT_CHECK = PROJECT_ROOT / "tests" / "e2e" / "git_snapshot.sh"
+
+
+def _git(root: Path, *arguments: str) -> str:
+    return subprocess.check_output(
+        ["git", "-C", str(root), *arguments],
+        text=True,
+        stderr=subprocess.DEVNULL,
+    ).strip()
+
+
+class E2EGitSnapshotTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.root = Path(self.temp_dir.name) / "fixture"
+        self.root.mkdir()
+        _git(self.root, "init", "--quiet")
+        _git(self.root, "config", "user.name", "Sava test")
+        _git(self.root, "config", "user.email", "sava-test@example.invalid")
+        (self.root / ".gitignore").write_text(
+            "/sava-manifest.json\n/RESTORE_REPORT.md\n__pycache__/\n*.py[cod]\n",
+            encoding="utf-8",
+        )
+        (self.root / ".gitattributes").write_text(
+            "/sava-manifest.json export-ignore\n/RESTORE_REPORT.md export-ignore\n",
+            encoding="utf-8",
+        )
+        (self.root / "tracked.txt").write_text("committed fixture\n", encoding="utf-8")
+        _git(self.root, "add", ".gitignore", ".gitattributes", "tracked.txt")
+        _git(self.root, "commit", "--quiet", "-m", "fixture")
+
+    def _check(self) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(SNAPSHOT_CHECK), str(self.root)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+
+    def test_clean_tree_ignores_manifest_and_returns_full_commit(self) -> None:
+        (self.root / "sava-manifest.json").write_text("private fixture\n", encoding="utf-8")
+        expected = _git(self.root, "rev-parse", "HEAD")
+
+        result = self._check()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), expected)
+        self.assertEqual(len(result.stdout.strip()), len(expected))
+
+    def test_refuses_unstaged_tracked_changes_without_echoing_paths(self) -> None:
+        path = self.root / "tracked.txt"
+        path.write_text("uncommitted fixture\n", encoding="utf-8")
+
+        result = self._check()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("uncommitted changes", result.stderr)
+        self.assertNotIn("tracked.txt", result.stderr)
+
+    def test_refuses_staged_changes_without_echoing_paths(self) -> None:
+        path = self.root / "tracked.txt"
+        path.write_text("staged fixture\n", encoding="utf-8")
+        _git(self.root, "add", "tracked.txt")
+
+        result = self._check()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("uncommitted changes", result.stderr)
+        self.assertNotIn("tracked.txt", result.stderr)
+
+    def test_refuses_untracked_files_without_echoing_paths(self) -> None:
+        path = self.root / "private-fixture-name.txt"
+        path.write_text("untracked fixture\n", encoding="utf-8")
+
+        result = self._check()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("uncommitted changes", result.stderr)
+        self.assertNotIn(path.name, result.stderr)
+
+    def test_runner_stops_before_podman_when_dirty_and_accepts_ignored_artifacts(self) -> None:
+        e2e_dir = self.root / "tests" / "e2e"
+        e2e_dir.mkdir(parents=True)
+        for source in (PROJECT_ROOT / "tests" / "e2e" / "run_e2e.sh", SNAPSHOT_CHECK):
+            target = e2e_dir / source.name
+            shutil.copy2(source, target)
+        _git(self.root, "add", "tests/e2e/run_e2e.sh", "tests/e2e/git_snapshot.sh")
+        _git(self.root, "commit", "--quiet", "-m", "fixture E2E runner")
+        runner = e2e_dir / "run_e2e.sh"
+
+        outside = Path(self.temp_dir.name)
+        fake_bin = outside / "fake-bin"
+        fake_bin.mkdir()
+        trace = outside / "podman-calls.log"
+        fake_podman = fake_bin / "podman"
+        fake_podman.write_text(
+            "#!/bin/sh\n"
+            "printf '%s\\n' \"$*\" >> \"$SAVA_PODMAN_TRACE\"\n"
+            "if [ \"$1\" = info ]; then printf 'true\\n'; exit 0; fi\n"
+            "if [ \"$1\" = pull ]; then exit 42; fi\n"
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        fake_podman.chmod(0o700)
+        environment = os.environ.copy()
+        environment.update(
+            {
+                "PATH": str(fake_bin) + os.pathsep + os.defpath,
+                "SAVA_PODMAN_TRACE": str(trace),
+            }
+        )
+
+        untracked = self.root / "private-fixture-name.txt"
+        untracked.write_text("untracked\n", encoding="utf-8")
+        dirty_result = subprocess.run(
+            [str(runner)],
+            cwd=self.root,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(dirty_result.returncode, 1)
+        self.assertIn("uncommitted changes", dirty_result.stderr)
+        self.assertNotIn(untracked.name, dirty_result.stderr)
+        self.assertFalse(trace.exists(), "dirty runner invoked Podman before refusing")
+        untracked.unlink()
+
+        # Ordinary generated artifacts remain ignored and do not make a clean
+        # source tree fail the guard.
+        manifest = self.root / "sava-manifest.json"
+        report = self.root / "RESTORE_REPORT.md"
+        manifest.write_text("private manifest fixture\n", encoding="utf-8")
+        report.write_text("fixture report\n", encoding="utf-8")
+        clean_result = subprocess.run(
+            [str(runner)],
+            cwd=self.root,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(clean_result.returncode, 42, clean_result.stderr)
+        calls = trace.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(calls[0], "info --format {{.Host.Security.Rootless}}")
+        self.assertEqual(calls[1], "pull registry.fedoraproject.org/fedora:44")
+
+        # A forced-added artifact exercises the archive exclusion even though
+        # normal generated files should stay ignored and untracked.
+        _git(self.root, "add", "-f", "sava-manifest.json", "RESTORE_REPORT.md")
+        _git(self.root, "commit", "--quiet", "-m", "fixture generated artifacts")
+        commit = _git(self.root, "rev-parse", "HEAD")
+        archive = subprocess.check_output(
+            ["git", "-C", str(self.root), "archive", "--format=tar", commit]
+        )
+        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as tar:
+            names = set(tar.getnames())
+        self.assertNotIn("sava-manifest.json", names)
+        self.assertNotIn("RESTORE_REPORT.md", names)
+
+
+if __name__ == "__main__":
+    unittest.main()

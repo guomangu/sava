@@ -1,0 +1,3 @@
+# Keep machine-local export artifacts out of any Git archive/build context.
+/sava-manifest.json export-ignore
+/RESTORE_REPORT.md export-ignore
