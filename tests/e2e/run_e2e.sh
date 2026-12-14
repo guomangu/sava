@@ -59,12 +59,20 @@ timeout --signal=TERM --kill-after=15s 10m podman pull "$F44_BASE"
 timeout --signal=TERM --kill-after=15s 10m podman pull "$F45_BASE"
 
 printf 'Building isolated Fedora 44 and Fedora 45 test images...\n'
-timeout --signal=TERM --kill-after=15s 20m podman build \
+if ! timeout --signal=TERM --kill-after=15s 20m podman build \
     --pull=never --tag "$SOURCE_IMAGE" \
-    --file "$CONTEXT/tests/e2e/Containerfile.f44-source" "$CONTEXT"
-timeout --signal=TERM --kill-after=15s 20m podman build \
+    --file "$CONTEXT/tests/e2e/Containerfile.f44-source" "$CONTEXT" \
+    >"$TMP_DIR/build-f44.log" 2>&1; then
+    tail -n 50 "$TMP_DIR/build-f44.log" >&2
+    fail 'Could not build the Fedora 44 fixture image.'
+fi
+if ! timeout --signal=TERM --kill-after=15s 20m podman build \
     --pull=never --tag "$TARGET_IMAGE" \
-    --file "$CONTEXT/tests/e2e/Containerfile.f45-target" "$CONTEXT"
+    --file "$CONTEXT/tests/e2e/Containerfile.f45-target" "$CONTEXT" \
+    >"$TMP_DIR/build-f45.log" 2>&1; then
+    tail -n 50 "$TMP_DIR/build-f45.log" >&2
+    fail 'Could not build the Fedora 45 fixture image.'
+fi
 
 podman run --rm --detach --name "$SOURCE_CONTAINER" "$SOURCE_IMAGE" >/dev/null
 podman exec -i "$SOURCE_CONTAINER" /bin/bash -s <<'SOURCE_FIXTURE'
@@ -152,6 +160,10 @@ case $dry_run_status in
 esac
 grep -q 'Migration inter-version : Fedora 44 → Fedora 45' "$TMP_DIR/import-dry-run.log" \
     || fail 'The importer did not identify the Fedora 44 to Fedora 45 migration.'
+if grep -q '\[FAILED\]' "$TMP_DIR/import-dry-run.log"; then
+    tail -n 40 "$TMP_DIR/import-dry-run.log" >&2
+    fail 'The Fedora 45 dry-run reported a failed module.'
+fi
 podman exec "$TARGET_CONTAINER" test ! -e /opt/sava/RESTORE_REPORT.md \
     || fail 'The dry-run wrote a restore report.'
 before_dry_hash=$(podman exec "$TARGET_CONTAINER" sha256sum /home/bob/.config/zed/settings.json | awk '{print $1}')

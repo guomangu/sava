@@ -984,6 +984,13 @@ def run_import(
             if name == "dotfiles_and_shell":
                 payload = dict(payload)
                 payload["dotfiles"] = manifest.get("dotfiles", [])
+            if not payload:
+                # Export stores an empty object when a module was unavailable,
+                # disabled, or had nothing portable to collect. Treat that
+                # sentinel as an omitted module so older/partial manifests do
+                # not turn harmless omissions into failed imports.
+                records.append(ModuleRecord(name, "SKIPPED", "aucune donnée portable déclarée"))
+                continue
             try:
                 module = module_registry[name] if module_registry is not None and name in module_registry else _load_module(name, root)
             except FileNotFoundError:
