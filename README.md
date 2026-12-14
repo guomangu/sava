@@ -44,11 +44,17 @@ ajoute un contrôle informatif. Consultez `./export.sh --help` et
 Python 3.11 ou plus récent et Bash 5 sont requis; Sava n’a pas de dépendance
 Python externe. Si `python3` est absent pendant une opération réelle,
 `install.sh` tente d’installer uniquement le paquet Fedora `python3` avec
-`dnf5` ou `dnf` et confirmation automatique. Il conserve les dépôts actifs et
-la vérification GPG de DNF. L’accès privilégié utilise l’utilisateur root ou
-`sudo -n`; Sava ne demande jamais de mot de passe. Sans gestionnaire DNF ou
-privilège non interactif, l’opération s’arrête avec un diagnostic générique.
-La sortie brute de DNF n’est pas affichée.
+`dnf5` ou `dnf` et confirmation automatique, via le sous-ensemble actif des
+dépôts Fedora officiels `fedora` et `updates`. D’abord, `install.sh` exige une
+liste JSON valide des dépôts activés; la transaction ne reçoit ensuite que les
+IDs exacts trouvés dans cette liste, par `--repo=<sous-ensemble>`. Si la liste
+est invalide ou ne contient aucun de ces dépôts, l’opération échoue sans
+recours à un dépôt tiers. L’accès privilégié utilise l’utilisateur root ou
+`sudo -n`; Sava ne demande jamais de mot de passe. La vérification GPG et les
+règles d’import de clés restent celles de DNF. Sava n’ajoute ni n’autorise
+automatiquement de nouvelle clé tierce. Si une clé requise ou un privilège
+non interactif manque, l’opération échoue avec un diagnostic générique. La
+sortie brute de DNF n’est pas affichée.
 
 `--dry-run` reste sans effet de bord : si Python manque, il échoue sans lancer
 DNF. Un Python présent mais plus ancien que 3.11 n’est pas remplacé ni mis à
@@ -57,6 +63,13 @@ facultatifs pour l’export et l’import. Fedora utilise DNF5 comme gestionnair
 par défaut depuis Fedora 41; `dnf install --assumeyes` est l’opération
 documentée pour installer un paquet ([changement Fedora](https://fedoraproject.org/wiki/Changes/SwitchToDnf5),
 [commande DNF5](https://dnf5.readthedocs.io/en/latest/commands/install.8.html)).
+La commande `repo list --json --enabled` de DNF5 permet de lire l’état activé
+des dépôts; l’option générale `--repo` restreint ensuite l’opération aux IDs
+retenus. Dans la configuration DNF, `assumeyes` et `auto_import_local_keys`
+sont des réglages distincts : Sava ne change ni les vérifications de signature
+ni l’import de clés configuré ([commande DNF5 repo](https://dnf5.readthedocs.io/en/stable/commands/repo.8.html),
+[options DNF5](https://dnf5.readthedocs.io/en/stable/dnf5.8.html),
+[référence de configuration](https://dnf5.readthedocs.io/en/stable/dnf5.conf.5.html)).
 
 ## Manifeste et sécurité
 
