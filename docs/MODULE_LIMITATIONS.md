@@ -141,8 +141,9 @@ backup échoue, GNOME devient `PARTIAL` et aucune écriture dconf ni installatio
 d’extension n’est lancée. L’absence des primitives `dir_fd` requises échoue
 fermée avec un diagnostic générique, sans écriture de configuration.
 Si l’identité du fichier ne peut être vérifiée après sa création exclusive,
-l’import échoue avant toute écriture système; un fichier vide privé `0600` peut
-rester, car le nettoyage ne supprime pas une entrée sans identité confirmée.
+l’import échoue avant toute écriture système; un fichier vide peut rester avec
+le mode demandé `0600`, éventuellement restreint davantage par l’umask, car le
+nettoyage ne supprime pas une entrée sans identité confirmée.
 [Python 3.11 `os.open`](https://docs.python.org/3.11/library/os.html#os.open),
 [chemins relatifs à `dir_fd`](https://docs.python.org/3.11/library/os.html#paths-relative-to-directory-descriptors)
 et [`os.supports_dir_fd`](https://docs.python.org/3.11/library/os.html#os.supports_dir_fd)
