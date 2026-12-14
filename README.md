@@ -49,8 +49,13 @@ dépôts Fedora officiels `fedora` et `updates`. D’abord, `install.sh` exige u
 liste JSON valide des dépôts activés; la transaction ne reçoit ensuite que les
 IDs exacts trouvés dans cette liste, par `--repo=<sous-ensemble>`. Si la liste
 est invalide ou ne contient aucun de ces dépôts, l’opération échoue sans
-recours à un dépôt tiers. L’accès privilégié utilise l’utilisateur root ou
-`sudo -n`; Sava ne demande jamais de mot de passe. Si `--no-sudo` est fourni,
+recours à un dépôt tiers. L’accès privilégié utilise root ou le binaire
+système Fedora `/usr/bin/sudo -n`. Le bootstrap ne recherche pas `sudo` dans le
+`PATH` de l’appelant; si `/usr/bin/sudo` manque ou n’est pas exécutable, il
+échoue avec un diagnostic générique sans lancer DNF. Les commandes DNF et
+`timeout` restent appelées par leurs chemins système fixes (`/usr/bin/dnf5`,
+`/usr/bin/dnf`, `/usr/bin/timeout`). Sava ne demande jamais de mot de passe.
+Si `--no-sudo` est fourni,
 le bootstrap est désactivé quand Python manque, même si Sava s’exécute sous
 root : aucun DNF ni `sudo` n’est lancé et l’opération échoue avec un diagnostic
 générique. Sava ne modifie aucun réglage GPG ou d’import de clés. `--assumeyes`
