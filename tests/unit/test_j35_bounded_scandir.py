@@ -165,6 +165,19 @@ class BoundedScandirTests(unittest.TestCase):
         self.assertEqual(scanner.read_count, _RAW_DIRECTORY_LIMIT)
         self.assertTrue(scanner.closed)
 
+    def test_go_exact_4097_raw_entries_are_rejected_as_a_whole_directory(self) -> None:
+        # There are exactly 4097 entries: the overflow-detection entry is the
+        # last one, so this covers the threshold independently of early-stop.
+        payload, code, detail, scanner, calls = _go_fixture(
+            _go_entries(_RAW_DIRECTORY_LIMIT + 1)
+        )
+
+        self.assertEqual(code, 20, detail)
+        self.assertEqual(payload["go_modules"], [])
+        self.assertFalse(any(call[:3] == ["go", "version", "-m"] for call in calls))
+        self.assertEqual(scanner.read_count, _RAW_DIRECTORY_LIMIT + 1)
+        self.assertTrue(scanner.closed)
+
     def test_go_4097th_entry_omits_whole_directory_and_closes_iterator(self) -> None:
         # Leave another entry after the overflow marker so the test proves
         # the caller stops reading as soon as the 4097th is observed.
@@ -207,6 +220,20 @@ class BoundedScandirTests(unittest.TestCase):
         self.assertEqual(payload["gem_packages"], ["fixture-gem"])
         self.assertEqual(calls, [["gem", "--norc", "env", "user_gemhome"]])
         self.assertEqual(scanner.read_count, _RAW_DIRECTORY_LIMIT)
+        self.assertTrue(scanner.closed)
+
+    def test_gems_exact_4097_raw_entries_are_rejected_as_a_whole_directory(self) -> None:
+        names = ["fixture-gem-1.0.gemspec"] + [
+            f"ignored-{index:04d}.txt" for index in range(_RAW_DIRECTORY_LIMIT)
+        ]
+        entries = [_Entry(name, "") for name in names]
+
+        payload, code, detail, scanner, calls = _gem_fixture(entries)
+
+        self.assertEqual(code, 20, detail)
+        self.assertEqual(payload["gem_packages"], [])
+        self.assertEqual(calls, [["gem", "--norc", "env", "user_gemhome"]])
+        self.assertEqual(scanner.read_count, _RAW_DIRECTORY_LIMIT + 1)
         self.assertTrue(scanner.closed)
 
     def test_gems_4097th_entry_omits_whole_directory_and_closes_iterator(self) -> None:
