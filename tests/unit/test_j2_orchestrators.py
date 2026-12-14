@@ -522,6 +522,46 @@ class OrchestratorPipelineTests(unittest.TestCase):
             self.assertEqual(list(home.iterdir()), [])
             self.assertFalse(report.exists())
 
+    def test_import_skips_empty_module_payloads_from_unavailable_export_modules(self) -> None:
+        calls: list[str] = []
+
+        class GitRepos:
+            @staticmethod
+            def apply(_payload: object, _context: object) -> tuple[int, str]:
+                calls.append("apply")
+                return 1, "empty payload must not reach the module"
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = self._project(temp_dir)
+            home = Path(temp_dir) / "target-home"
+            home.mkdir()
+            manifest = project / "sava-manifest.json"
+            manifest.write_text(
+                canonical_json(_manifest(modules={"git_repos": {}})),
+                encoding="utf-8",
+            )
+            report = project / "RESTORE_REPORT.md"
+            stderr = io.StringIO()
+            with patch("sys.stderr", stderr):
+                status = orchestrator.run_import(
+                    project_root=project,
+                    manifest_path=manifest,
+                    report_path=report,
+                    home=home,
+                    dry_run=True,
+                    only=["git_repos"],
+                    module_registry={"git_repos": GitRepos},
+                    target_fedora_version="45",
+                    target_username="target-user",
+                    target_hostname="target-host",
+                )
+
+            self.assertEqual(status, 0, stderr.getvalue())
+            self.assertEqual(calls, [])
+            self.assertIn("[SKIPPED] git_repos", stderr.getvalue())
+            self.assertNotIn("[FAILED]", stderr.getvalue())
+            self.assertFalse(report.exists())
+
     def test_import_continues_after_module_failure_and_writes_redacted_report(self) -> None:
         calls: list[str] = []
 
