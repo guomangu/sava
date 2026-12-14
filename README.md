@@ -100,6 +100,18 @@ backup ou rapport. `--dry-run` affiche le plan sans écrire; `--home` choisit la
 racine de destination. Pour les vérifications, utilisez toujours un HOME de
 fixture temporaire plutôt que le HOME de la session.
 
+La restauration des dotfiles parcourt les répertoires à partir d’un descripteur
+du HOME et utilise des opérations relatives à ces descripteurs avec
+`O_NOFOLLOW` pour les chemins sélectionnés, les backups et le remplacement
+atomique. Si Python ou le système ne fournit pas les capacités POSIX requises,
+Sava échoue sans revenir aux écritures par chemin. Un remplacement d’un
+composant par un lien symbolique après l’ouverture du répertoire ne redirige
+pas ces opérations fd-relatives vers le lien. Cela ne rend pas l’arborescence
+transactionnelle et ne garantit pas le confinement sous le HOME face à tout déplacement ou
+renommage concurrent d’un répertoire déjà ouvert. Les primitives `dir_fd`
+varient selon la plateforme et ne sont disponibles que sur Unix ([Python 3.11,
+`os`](https://docs.python.org/3.11/library/os.html#os.supports_dir_fd)).
+
 La sortie reste déterministe sur une source inchangée : Sava trie récursivement
 les clés des objets JSON et trie les collections sans ordre (paquets et
 identifiants, par exemple) au moment de leur collecte. Les tableaux de

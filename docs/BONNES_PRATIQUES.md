@@ -49,7 +49,21 @@ Cette note synthétise des documentations primaires consultées pendant la conce
 
 ## Application réversible
 
-- Prendre un backup daté de chaque destination existante avant de la remplacer. Conserver les permissions et ne pas suivre de lien symbolique vers un chemin hors du dossier utilisateur.
+- Prendre un backup daté de chaque destination existante avant de la remplacer.
+  Conserver les permissions et ne pas suivre de lien symbolique vers un chemin
+  hors du dossier utilisateur. Pour éviter qu’un contrôle de chemin ne soit
+  invalidé par un lien substitué ensuite, parcourir depuis un descripteur du
+  HOME, ouvrir chaque composant avec `O_NOFOLLOW` et réaliser ouverture,
+  création, backup et remplacement par `dir_fd`. `os.replace` accepte des
+  descripteurs source et destination pour ses chemins relatifs; si ces
+  primitives ne sont pas prises en charge, échouer fermé au lieu de retomber
+  sur des chemins absolus. Python expose les capacités via
+  `os.supports_dir_fd`; elles varient selon l’OS et `dir_fd` est Unix seulement.
+  Un fd conserve le répertoire déjà ouvert : cette méthode ne constitue pas une
+  transaction et ne couvre pas tout déplacement/renommage concurrent du
+  répertoire. [Documentation Python 3.11 `os.open`](https://docs.python.org/3.11/library/os.html#os.open),
+  [`os.supports_dir_fd`](https://docs.python.org/3.11/library/os.html#os.supports_dir_fd),
+  [`os.replace`](https://docs.python.org/3.11/library/os.html#os.replace)
 - Produire le nouveau manifeste dans un staging local au même système de fichiers, l’auditer, puis le publier avec `os.replace`, dont le remplacement POSIX est atomique. [Documentation Python de `os.replace`](https://docs.python.org/3/library/os.html#os.replace)
 - Calculer les changements sans afficher de contenu de fichier par défaut. Les contenus de configuration peuvent contenir des valeurs privées; un résumé des chemins et statuts est plus sûr qu’un diff brut. Le diff peut être proposé uniquement en mode dry-run avec masquage.
 - Continuer les modules indépendants après un échec et rendre un état distinct `OK`, `PARTIAL`, `SKIPPED` ou `FAILED`, avec une cause expurgée.

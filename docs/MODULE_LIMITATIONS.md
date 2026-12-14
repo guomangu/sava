@@ -83,6 +83,16 @@ un fichier texte particulier, ajoutez son chemin exact à la clé du module
 concernée et à `dotfiles.allow`. Les contrôles de chemin refusent les liens
 symboliques et chaque contenu doit passer l’assainisseur et l’audit.
 
+À l’import, le moteur dotfiles ouvre les répertoires depuis un descripteur du
+HOME, puis utilise des opérations fd-relatives avec `O_NOFOLLOW` pour examiner,
+lire, sauvegarder et remplacer les destinations. Un échange ultérieur d’un
+composant par un lien symbolique ne redirige donc pas ces opérations vers la
+cible du lien. L’absence de `dir_fd` ou d’autres primitives POSIX requises
+entraîne un échec générique fermé; aucun repli sur des écritures par chemin
+n’est effectué. Les descripteurs gardent l’objet répertoire déjà ouvert : cette
+mesure ne rend pas l’import transactionnel et ne garantit pas le confinement
+contre tout renommage ou déplacement concurrent. [Python 3.11 `os`](https://docs.python.org/3.11/library/os.html)
+
 Les autres inventaires plafonnés signalent déjà `PARTIAL` lorsqu’ils tronquent
 des éléments : plus de 10 000 IDs d’extensions IDE, plus de 4 096 entrées de
 spécifications RubyGems, ou plus de 10 000 unités systemd/polices. Le nombre
