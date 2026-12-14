@@ -40,6 +40,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 try:
     from scripts.lib.json_safety import (
+        JsonNestingError,
         JsonSafetyError,
         MAX_JSON_BYTES,
         MAX_JSON_CONTAINERS,
@@ -60,6 +61,7 @@ try:
     )
 except ImportError:  # Running from a packaged copy with scripts/ on sys.path.
     from json_safety import (
+        JsonNestingError,
         JsonSafetyError,
         MAX_JSON_BYTES,
         MAX_JSON_CONTAINERS,
@@ -409,6 +411,8 @@ def _validate_manifest_depth(value: Any) -> None:
 def _parse_manifest(data: bytes) -> dict[str, Any]:
     try:
         value = parse_json_bytes(data, max_containers=MAX_MANIFEST_NESTING_DEPTH)
+    except JsonNestingError as exc:
+        raise OrchestratorError("manifest exceeds the safe nesting limit") from exc
     except JsonSafetyError as exc:
         raise OrchestratorError("manifest is not valid UTF-8 JSON") from exc
     if not isinstance(value, dict):
