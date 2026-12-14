@@ -30,15 +30,27 @@ compatible. Si `python3` est absent pendant une opération réelle, il tente
 d’installer seulement le paquet Fedora `python3` via `dnf5` ou `dnf`, avec
 confirmation automatique, entrée standard fermée et sortie brute masquée.
 L’exécution se fait directement sous root ou via `sudo -n`; aucun mot de passe
-n’est demandé. Les dépôts actifs et la vérification GPG de DNF ne sont pas
-modifiés. En l’absence de DNF, de privilège non interactif ou si la transaction
-échoue, l’opération s’arrête avec un diagnostic générique. `--dry-run` ne lance
+n’est demandé. La configuration persistante des dépôts et la vérification GPG
+de DNF ne sont pas modifiées. En l’absence de DNF, de privilège non
+interactif ou si la transaction échoue, l’opération s’arrête avec un
+diagnostic générique. `--dry-run` ne lance
 pas DNF : s’il manque Python, il échoue sans rien installer. Un Python présent
-mais inférieur à 3.11 est refusé sans mise à niveau automatique. Fedora utilise
-DNF5 comme gestionnaire par défaut depuis Fedora 41; la commande d’installation
-de DNF5 accepte `--assumeyes` pour éviter toute confirmation.
+mais inférieur à 3.11 est refusé sans mise à niveau automatique. L’installation
+est limitée aux dépôts officiels exacts `fedora` et `updates` via
+`--repo=fedora,updates`; au moins un de ces dépôts doit être présent et actif.
+Sava ne tente aucun repli sur les dépôts tiers et n’ajoute ni n’autorise
+automatiquement de nouvelle clé tierce. Les contrôles de signature et la
+politique d’import de clés restent ceux de DNF. Dans DNF5, `--assumeyes` répond
+automatiquement aux confirmations d’opération, tandis que `auto_import_local_keys`
+est un réglage distinct de la configuration de clés. Sava ne change aucun de
+ces réglages. Si un dépôt officiel ou une clé requise manque, l’installation
+échoue avec un diagnostic générique. Fedora utilise DNF5 comme gestionnaire par
+défaut depuis Fedora 41; la commande d’installation de DNF5 accepte
+`--assumeyes` pour éviter toute confirmation.
 [Changement Fedora](https://fedoraproject.org/wiki/Changes/SwitchToDnf5),
-[commande d’installation DNF5](https://dnf5.readthedocs.io/en/latest/commands/install.8.html).
+[commande d’installation DNF5](https://dnf5.readthedocs.io/en/latest/commands/install.8.html),
+[option DNF5 `--repo`](https://dnf5.readthedocs.io/en/stable/dnf5.8.html),
+[configuration DNF5](https://dnf5.readthedocs.io/en/stable/dnf5.conf.5.html).
 
 ## Limites par famille
 
