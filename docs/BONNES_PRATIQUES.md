@@ -65,10 +65,10 @@ Cette note synthétise des documentations primaires consultées pendant la conce
   [`os.supports_dir_fd`](https://docs.python.org/3.11/library/os.html#os.supports_dir_fd),
   [`os.replace`](https://docs.python.org/3.11/library/os.html#os.replace)
 - Pour copier le backup d’une cible existante, conserver le plafond de taille
-  existant. Capturer `st_dev`, `st_ino`, `st_size`, `st_mtime_ns` et
-  `st_ctime_ns` depuis le fd source avant lecture; exiger que le nombre d’octets
-  copiés égale `st_size`, puis comparer à nouveau
-  cette signature après lecture. Avant le remplacement, faire un `stat` relatif
+  existant. Capturer `st_dev`, `st_ino`, `st_size`, `stat.S_IMODE(st_mode)`,
+  `st_mtime_ns` et `st_ctime_ns` depuis le fd source avant lecture; exiger que
+  le nombre d’octets copiés égale `st_size`, puis comparer à nouveau cette
+  signature après lecture. Avant le remplacement, faire un `stat` relatif
   au descripteur du parent avec `follow_symlinks=False` et n’appeler
   `os.replace` que si la cible porte encore la signature sauvegardée. Toute
   divergence échoue pour ce seul fichier avec un diagnostic générique et laisse
@@ -84,6 +84,16 @@ Cette note synthétise des documentations primaires consultées pendant la conce
 - Pour le manifeste, créer un staging privé dans le dossier de destination et ouvrir ce dossier une fois; réaliser ensuite création, vérification sans suivi de lien, remplacement et nettoyage avec des noms relatifs aux descripteurs (`dir_fd`). Écrire le fichier en mode `0600` dans un dossier de staging `0700`, l’auditer puis le synchroniser avant `os.replace` avec `src_dir_fd` et `dst_dir_fd`. Sur POSIX, `os.replace` est atomique lorsque les deux noms résident sur le même système de fichiers; garder le staging dans le dossier cible évite un déplacement entre systèmes de fichiers. Tenter `fsync` sur le dossier après publication, mais traiter cette synchronisation comme best effort : certains supports réseau, FUSE ou amovibles n’offrent pas les mêmes garanties de persistance après une panne. Un descripteur ouvert continue de désigner le même dossier après le renommage de son chemin; cela protège contre une redirection par remplacement du chemin projet après ouverture, mais ne rend pas les écritures concurrentes transactionnelles. Échouer fermé si les fonctions `dir_fd` ou le suivi sans symlink requis manquent, sans revenir aux chemins absolus. [Documentation Python 3.11 `os.open`](https://docs.python.org/3.11/library/os.html#os.open), [`os.supports_dir_fd`](https://docs.python.org/3.11/library/os.html#os.supports_dir_fd), [`os.replace`](https://docs.python.org/3.11/library/os.html#os.replace).
 - Calculer les changements sans afficher de contenu de fichier par défaut. Les contenus de configuration peuvent contenir des valeurs privées; un résumé des chemins et statuts est plus sûr qu’un diff brut. Le diff peut être proposé uniquement en mode dry-run avec masquage.
 - Continuer les modules indépendants après un échec et rendre un état distinct `OK`, `PARTIAL`, `SKIPPED` ou `FAILED`, avec une cause expurgée.
+
+- Traiter aussi les permissions comme un attribut d’état souhaité. Pour un
+  dotfile dont le contenu est déjà correct, comparer `stat.S_IMODE` au mode
+  sûr du manifeste (`0600` ou `0644`); un mode différent nécessite le backup
+  préalable puis le même staging et remplacement atomique, avec `fchmod` sur
+  son descripteur. Un import répété au contenu et au mode conformes devient
+  `UNCHANGED` sans nouveau backup. En cas d’échec de `fchmod`, garder la cible
+  intacte et rendre seulement ce fichier `FAILED` avec un diagnostic
+  générique; continuer les autres entrées. Le dry-run ne modifie ni les modes
+  ni les fichiers. [Python 3.11 `stat.S_IMODE`](https://docs.python.org/3.11/library/stat.html#stat.S_IMODE), [`os.fchmod`](https://docs.python.org/3.11/library/os.html#os.fchmod)
 
 ## Fedora et GNOME
 

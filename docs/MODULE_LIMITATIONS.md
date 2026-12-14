@@ -219,7 +219,8 @@ mesure ne rend pas l’import transactionnel et ne garantit pas le confinement
 contre tout renommage ou déplacement concurrent. [Python 3.11 `os`](https://docs.python.org/3.11/library/os.html)
 
 Lorsqu’un fichier existant doit être remplacé, son backup conserve la signature
-du descripteur source `(st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns)`.
+du descripteur source : `st_dev`, `st_ino`, `st_size`,
+`stat.S_IMODE(st_mode)`, `st_mtime_ns` et `st_ctime_ns`.
 Le plafond de taille existant s’applique à cette copie, qui est refusée si elle
 est plus courte ou si cette signature change pendant la lecture. Juste avant
 `os.replace`, le moteur compare par `stat` sans suivi de lien le nom de la cible
@@ -234,6 +235,16 @@ signatures détectent les changements observables mais ne donnent pas un
 instantané atomique. Une mutation après le dernier contrôle no-follow et avant
 le remplacement reste possible. Le dry-run quitte avant la création du backup
 ou d’un fichier de staging. [Python 3.11 `os.stat_result`](https://docs.python.org/3.11/library/os.html#os.stat_result), [Linux `inode(7)`](https://man7.org/linux/man-pages/man7/inode.7.html).
+
+Les modes portables du manifeste sont `0600` et `0644`. L’import considère un
+dotfile inchangé seulement si son contenu et `stat.S_IMODE` correspondent au
+mode demandé; un écart de mode seul passe par le même backup et remplacement
+atomique que tout autre changement. Le mode est fixé par `fchmod` sur le
+descripteur du staging, sans chmod par chemin. Si cette opération échoue, la
+cible n’est pas remplacée, l’entrée est `FAILED` avec un motif générique et
+les autres dotfiles continuent. Une nouvelle importation d’un mode déjà
+conforme ne crée pas de backup. Le dry-run n’applique ni mode ni écriture.
+[Python 3.11 `stat.S_IMODE`](https://docs.python.org/3.11/library/stat.html#stat.S_IMODE), [`os.fchmod`](https://docs.python.org/3.11/library/os.html#os.fchmod).
 
 Les autres inventaires plafonnés signalent aussi `PARTIAL` lorsqu’ils
 tronquent des éléments : plus de 10 000 IDs d’extensions IDE, ou plus de

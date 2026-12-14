@@ -193,9 +193,19 @@ renommage concurrent d’un répertoire déjà ouvert. Les primitives `dir_fd`
 varient selon la plateforme et ne sont disponibles que sur Unix ([Python 3.11,
 `os`](https://docs.python.org/3.11/library/os.html#os.supports_dir_fd)).
 
+La restauration converge aussi les permissions sûres déclarées dans le
+manifeste : `0600` ou `0644`. Une cible n’est `UNCHANGED` que si son contenu
+et son mode effectif correspondent; si seul le mode diffère, Sava sauvegarde
+d’abord le fichier puis remplace atomiquement le staging après avoir appliqué
+le mode au descripteur temporaire. Une deuxième importation conforme ne crée
+pas de backup supplémentaire. Si le changement de mode du staging échoue, la
+cible reste intacte, ce dotfile reçoit un état `FAILED` générique et les autres
+continuent. `--dry-run` ne modifie aucun mode ni fichier.
+
 Lorsqu’une cible doit être sauvegardée, Sava respecte le plafond de taille en
 vigueur, compare avant et après la copie son périphérique, inode, taille,
-`mtime_ns` et `ctime_ns`, et vérifie que tous les octets attendus ont été lus.
+mode effectif (`stat.S_IMODE(st_mode)`), `mtime_ns` et `ctime_ns`, et vérifie
+que tous les octets attendus ont été lus.
 Juste avant `os.replace`, le nom de la cible est inspecté sans suivre de lien
 et doit encore avoir cette signature. Si une
 modification observable est détectée, l’entrée échoue avec un état générique;
