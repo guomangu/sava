@@ -1062,6 +1062,12 @@ def _atomic_write_report(path: Path, text: str) -> None:
             dst_dir_fd=parent_fd,
         )
         temporary_name = None
+        try:
+            os.fsync(parent_fd)
+        except OSError:
+            # The report is already atomically visible; directory durability
+            # is best effort on filesystems that do not support this fsync.
+            pass
     except OrchestratorError:
         raise
     except (OSError, UnicodeError, NotImplementedError, TypeError, AttributeError) as exc:
