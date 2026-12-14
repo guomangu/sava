@@ -28,6 +28,7 @@ _UUID_RE = re.compile(
 )
 _SHELL_VERSION_RE = re.compile(r"^[0-9]{1,3}(?:\.[0-9]{1,3})?$")
 _MAX_JSON_BYTES = 1_000_000
+_MAX_JSON_DEPTH = 128
 _MAX_ZIP_BYTES = 20 * 1024 * 1024
 _MAX_UNPACKED_BYTES = 50 * 1024 * 1024
 _MAX_MEMBERS = 1000
@@ -37,6 +38,62 @@ _TIMEOUT_SECONDS = 20
 
 class ExtensionInstallError(ValueError):
     """An extension cannot be installed safely; text is always redacted."""
+
+
+def _json_object_no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ExtensionInstallError("Réponse JSON officielle avec clé dupliquée.")
+        result[key] = value
+    return result
+
+
+def _reject_json_constant(_value: str) -> None:
+    raise ExtensionInstallError("Réponse JSON officielle invalide.")
+
+
+def _validate_json_depth(value: Any) -> None:
+    """Reject deeply nested remote JSON before callers inspect it recursively."""
+
+    # Keep only iterators on the stack so wide, bounded documents do not need
+    # an additional list of every parsed value.
+    pending: list[tuple[Any, int]] = [(iter((value,)), 0)]
+    while pending:
+        iterator, parent_depth = pending[-1]
+        try:
+            current = next(iterator)
+        except StopIteration:
+            pending.pop()
+            continue
+        if isinstance(current, dict):
+            depth = parent_depth + 1
+            if depth > _MAX_JSON_DEPTH:
+                raise ExtensionInstallError("Réponse JSON officielle trop imbriquée.")
+            pending.append((iter(current.values()), depth))
+        elif isinstance(current, list):
+            depth = parent_depth + 1
+            if depth > _MAX_JSON_DEPTH:
+                raise ExtensionInstallError("Réponse JSON officielle trop imbriquée.")
+            pending.append((iter(current), depth))
+
+
+def _parse_json_bounded(data: bytes) -> Any:
+    """Parse strict UTF-8 JSON with duplicate-key and nesting limits."""
+
+    try:
+        text = data.decode("utf-8", errors="strict")
+        value = json.loads(
+            text,
+            object_pairs_hook=_json_object_no_duplicates,
+            parse_constant=_reject_json_constant,
+        )
+    except ExtensionInstallError:
+        raise
+    except (UnicodeError, json.JSONDecodeError, RecursionError, ValueError) as exc:
+        raise ExtensionInstallError("Réponse JSON officielle invalide ou trop imbriquée.") from exc
+    _validate_json_depth(value)
+    return value
 
 
 def _allowed_https_url(url: str, *, require_download_path: bool = False) -> str:
@@ -204,10 +261,7 @@ def _validate_zip(data: bytes, expected_uuid: str, shell_version: str) -> None:
         raise ExtensionInstallError("Archive d’extension invalide.") from exc
     if len(metadata_files) != 1:
         raise ExtensionInstallError("Métadonnées d’extension absentes.")
-    try:
-        metadata = json.loads(metadata_files[0].decode("utf-8"))
-    except (UnicodeError, json.JSONDecodeError) as exc:
-        raise ExtensionInstallError("Métadonnées d’extension invalides.") from exc
+    metadata = _parse_json_bounded(metadata_files[0])
     if not isinstance(metadata, dict) or metadata.get("uuid") != expected_uuid:
         raise ExtensionInstallError("L’archive ne correspond pas à l’extension demandée.")
     supported = metadata.get("shell-version")
@@ -269,7 +323,7 @@ def install_extension(
         active_opener = opener or urllib.request.build_opener(_OfficialRedirectHandler())
         api_url = f"{_API_ROOT}/extension-info/?{urllib.parse.urlencode({'uuid': uuid, 'shell_version': shell_version})}"
         info_bytes = _open_bounded(api_url, opener=active_opener, max_bytes=_MAX_JSON_BYTES)
-        info = json.loads(info_bytes.decode("utf-8"))
+        info = _parse_json_bounded(info_bytes)
         download_url = _extension_download_url(info, uuid, shell_version)
         archive_bytes = _open_bounded(download_url, opener=active_opener, max_bytes=_MAX_ZIP_BYTES)
         _validate_zip(archive_bytes, uuid, shell_version)
