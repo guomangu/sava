@@ -12,16 +12,18 @@ fail() {
     exit 1
 }
 
-command -v podman >/dev/null 2>&1 || skip 'Podman is unavailable.'
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+PROJECT_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd -P)
 command -v git >/dev/null 2>&1 || fail 'Git is required to create a tracked-only build context.'
+TESTED_COMMIT=$("$SCRIPT_DIR/git_snapshot.sh" "$PROJECT_ROOT")
+
+command -v podman >/dev/null 2>&1 || skip 'Podman is unavailable.'
 command -v python3 >/dev/null 2>&1 || fail 'Python 3 is required to verify the generated manifest.'
 command -v timeout >/dev/null 2>&1 || fail 'coreutils timeout is required to bound container operations.'
 
 rootless=$(podman info --format '{{.Host.Security.Rootless}}' 2>/dev/null || true)
 [[ $rootless == true ]] || skip 'The E2E requires a working rootless Podman service.'
 
-SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-PROJECT_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd -P)
 TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/sava-e2e.XXXXXXXX") || fail 'Could not create a private temporary directory.'
 chmod 700 "$TMP_DIR"
 
@@ -50,9 +52,10 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# A Git archive excludes the real machine's ignored/untracked manifest and
-# every host HOME file. The containers receive only committed project sources.
-git -C "$PROJECT_ROOT" archive --format=tar HEAD | tar -xf - -C "$CONTEXT"
+# The clean-tree check pins a single immutable commit. The archive excludes the
+# real machine's ignored manifest and every HOME file, and contains only source
+# committed in that exact revision.
+git -C "$PROJECT_ROOT" archive --format=tar "$TESTED_COMMIT" | tar -xf - -C "$CONTEXT"
 
 printf 'Pulling the versioned official Fedora base images if needed...\n'
 timeout --signal=TERM --kill-after=15s 10m podman pull "$F44_BASE"
@@ -202,4 +205,4 @@ backup_count_after=$(podman exec "$TARGET_CONTAINER" find /home/bob/.local/state
 [[ $first_hash == "$second_hash" ]] || fail 'Repeated import changed the already-restored settings.'
 [[ $backup_count_before == "$backup_count_after" ]] || fail 'Repeated import created a duplicate backup.'
 
-printf 'E2E PASS: Fedora 44 export → Fedora 45 import; manifest audit, HOME token, dry-run, backup, idempotence, and cleanup verified.\n'
+printf 'E2E PASS: Fedora 44 export → Fedora 45 import; commit %s; manifest audit, HOME token, dry-run, backup, idempotence, and cleanup verified.\n' "$TESTED_COMMIT"
