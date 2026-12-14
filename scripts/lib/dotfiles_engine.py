@@ -28,10 +28,12 @@ try:
         sanitize_text,
     )
     from .policy_config import PolicyConfigError, PolicyConfigMissing, load_sync_config
+    from .mise_config import MiseConfigError, sanitize_mise_config
 except ImportError:  # Running the file directly from scripts/lib.
     from json_safety import parse_json_bytes, read_bounded_regular_file
     from sanitizer import SanitizationError, audit_value, load_rules, sanitize_text
     from policy_config import PolicyConfigError, PolicyConfigMissing, load_sync_config
+    from mise_config import MiseConfigError, sanitize_mise_config
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -41,6 +43,7 @@ _HOME_TOKEN = "{{HOME}}"
 _FEDORA_TOKEN = "{{FEDORA_VERSION}}"
 _USER_TOKEN = "{{USER}}"
 _HOST_TOKEN = "{{HOSTNAME}}"
+_MISE_CONFIG_PATH = ".config/mise/config.toml"
 _SAFE_MODES = {0o600, 0o644}
 _BINARY_EXTENSIONS = {
     ".7z", ".aac", ".avi", ".db", ".doc", ".docx", ".flac", ".gif",
@@ -350,6 +353,14 @@ def collect_allowed_files(
                     }
                 )
                 continue
+            if relative == _MISE_CONFIG_PATH:
+                try:
+                    raw_text, was_filtered = sanitize_mise_config(raw_text)
+                except MiseConfigError:
+                    _warn_skip(on_skip, relative, "other_rejected")
+                    continue
+                if was_filtered:
+                    _warn_skip(on_skip, relative, "other_rejected")
             clean_text = sanitize_text(
                 raw_text,
                 home=root,
@@ -613,33 +624,73 @@ def apply_files(
 
     validated: list[tuple[str, bytes, int]] = []
     seen: set[str] = set()
+    rejected_mise = False
+
+    def reject_mise() -> None:
+        nonlocal rejected_mise
+        rejected_mise = True
+
     for entry in entries:
         if not isinstance(entry, Mapping):
             raise DotfileEngineError("manifest entry is not an object")
-        if set(entry) - {"path", "content", "mode"}:
-            raise DotfileEngineError("manifest entry contains unsupported fields")
         relative = _relative_path(entry.get("path"))
         if relative not in allowed:
             raise DotfileEngineError("manifest contains a path outside the project allowlist")
         if _is_denied_path(relative, sync, rules):
             raise DotfileEngineError("manifest contains a denylisted path")
         if relative in seen:
+            if relative == _MISE_CONFIG_PATH:
+                # Duplicate mise declarations are ambiguous. Remove any
+                # earlier candidate and reject the path once, without
+                # preventing independent dotfiles from being restored.
+                validated = [item for item in validated if item[0] != relative]
+                reject_mise()
+                continue
             raise DotfileEngineError("manifest contains duplicate paths")
         seen.add(relative)
+        if set(entry) - {"path", "content", "mode"}:
+            if relative == _MISE_CONFIG_PATH:
+                reject_mise()
+                continue
+            raise DotfileEngineError("manifest entry contains unsupported fields")
         content = entry.get("content")
         if not isinstance(content, str) or "\x00" in content:
+            if relative == _MISE_CONFIG_PATH:
+                reject_mise()
+                continue
             raise DotfileEngineError("manifest content is not safe UTF-8 text")
+        if relative == _MISE_CONFIG_PATH:
+            try:
+                content, was_filtered = sanitize_mise_config(content)
+            except MiseConfigError:
+                reject_mise()
+                continue
+            if was_filtered:
+                reject_mise()
+                continue
         try:
             rendered = _render_tokens(content, home=root, fedora_version=fedora_version)
             payload = rendered.encode("utf-8", errors="strict")
         except (UnicodeError, OSError) as exc:
+            if relative == _MISE_CONFIG_PATH:
+                reject_mise()
+                continue
             raise DotfileEngineError("manifest content could not be rendered") from exc
         if len(payload) > max_bytes:
+            if relative == _MISE_CONFIG_PATH:
+                reject_mise()
+                continue
             raise DotfileEngineError("manifest content exceeds the configured size limit")
         if audit_value(content, rules=rules):
+            if relative == _MISE_CONFIG_PATH:
+                reject_mise()
+                continue
             raise DotfileEngineError("manifest content failed the security audit")
         raw_mode = entry.get("mode", 0o600)
         if isinstance(raw_mode, bool) or not isinstance(raw_mode, int) or raw_mode not in _SAFE_MODES:
+            if relative == _MISE_CONFIG_PATH:
+                reject_mise()
+                continue
             raise DotfileEngineError("manifest contains an unsafe file mode")
         validated.append((relative, payload, raw_mode))
 
@@ -652,18 +703,23 @@ def apply_files(
         targets.append((relative, target, payload, mode, exists))
 
     if dry_run:
-        return [
+        planned = [
             {
                 "path": relative,
                 "status": "WOULD_REPLACE" if exists else "WOULD_CREATE",
             }
             for relative, _target, _payload, _mode, exists in targets
         ]
+        if rejected_mise:
+            planned.insert(0, {"status": "FAILED", "reason": "unsafe_mise_config"})
+        return planned
 
     backup_base = _backup_root(root, backup_root, sync)
     timestamp = datetime.now().astimezone().strftime("%Y%m%dT%H%M%S.%f%z")
     backup_dir = backup_base / timestamp
-    results: list[dict[str, Any]] = []
+    results: list[dict[str, Any]] = (
+        [{"status": "FAILED", "reason": "unsafe_mise_config"}] if rejected_mise else []
+    )
     for relative, target, payload, mode, existed in targets:
         try:
             _validate_target(root, relative, create=True)

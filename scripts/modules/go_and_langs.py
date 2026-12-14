@@ -19,11 +19,15 @@ from scripts.lib.json_safety import (
 )
 from scripts.lib.policy_config import PolicyConfigError, load_sync_config
 from scripts.lib.toml_safety import TomlSafetyError, parse_toml_bytes
+from scripts.lib.mise_config import (
+    MiseConfigError,
+    safe_name as _safe_name,
+    safe_version_request as _safe_version_request,
+    sanitize_mise_config,
+)
 
 
 _ROOT = Path(__file__).resolve().parents[2]
-_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$")
-_VERSION_REQUEST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$")
 _EXACT_VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9]+){2,}(?:[-+][A-Za-z0-9.+-]+)?$")
 _MISE_LOCK_FORMATS = frozenset(range(7))
 _MISE_LOCK_TOP_LEVEL_FIELDS = frozenset(
@@ -107,28 +111,6 @@ def _section() -> dict[str, Any]:
 def _enabled() -> bool:
     section = _section()
     return bool(section.get("enabled", True)) if section else False
-
-
-def _safe_name(value: Any) -> str | None:
-    if not isinstance(value, str) or not _NAME_RE.fullmatch(value):
-        return None
-    if any(part.casefold() in _PRIVATE_PARTS for part in re.split(r"[._+-]+", value)):
-        return None
-    return value
-
-
-def _safe_version_request(value: Any) -> str | None:
-    """Accept only portable version requests that are safe as one argv item.
-
-    Paths, refs, backend-qualified names, URLs, and shell-like syntax are
-    intentionally excluded. Prefixes and aliases such as ``latest`` remain
-    valid requests, but their resolution can differ between machines.
-    """
-    if not isinstance(value, str) or not _VERSION_REQUEST_RE.fullmatch(value):
-        return None
-    if any(part.casefold() in _PRIVATE_PARTS for part in re.split(r"[._+-]+", value)):
-        return None
-    return value
 
 
 def _safe_composer(value: Any) -> str | None:
@@ -284,13 +266,19 @@ def _read_mise_config_tools(
     except JsonSafetyError:
         return set(), {}, True, True
     try:
+        text = data.decode("utf-8", errors="strict")
+        _projected_text, filtered = sanitize_mise_config(text)
+        # Keep the older name/version payload semantics for invalid tool
+        # declarations: their safe name remains visible with an empty version
+        # list, preventing an unsafe latest fallback. The dotfiles transfer
+        # uses the projected text and never carries the rejected declaration.
         document = parse_toml_bytes(data, max_bytes=_MAX_CONFIG_BYTES)
         tools = document.get("tools", {})
         if not isinstance(tools, dict):
             return set(), {}, True, True
         names: set[str] = set()
         versions: dict[str, list[str]] = {}
-        malformed = False
+        malformed = filtered
         total_requests = 0
         for raw_name, raw_versions in tools.items():
             name = _safe_name(raw_name)
@@ -331,7 +319,7 @@ def _read_mise_config_tools(
                 tool_bad = True
             versions[name] = [] if tool_bad else requests
         return names, versions, malformed, True
-    except TomlSafetyError:
+    except (TomlSafetyError, MiseConfigError, UnicodeError):
         return set(), {}, True, True
 
 
