@@ -135,10 +135,11 @@ La documentation de `dnf5 repo list --json` définit une liste d’objets avec l
 champs `id` et `is_enabled`. Le parseur JSON reste la source privilégiée. Pour
 le repli texte, le changelog amont précise que l’absence de dépôts configurés
 produit une sortie vide; cette valeur vide doit donc rester un inventaire valide.
-Une sortie texte non vide qui ne correspond pas au tableau reconnu n’est pas un
+Le repli texte accepte les tableaux DNF reconnus et le format historique composé
+uniquement de sections `[repo-id]`. Une sortie inconnue ou mélangée n’est pas un
 inventaire vide : Sava la marque indisponible et rend la collecte `PARTIAL`, sans
 en extraire de faux identifiant tiers. Les fixtures vérifient le tableau connu,
-l’inventaire vide et une sortie inconnue.
+le format sectionné historique, l’inventaire vide et une sortie inconnue.
 
 Sources primaires : [commande DNF5 `repo list` et champs JSON](https://dnf5.readthedocs.io/en/stable/commands/repo.8.html);
 [changelog DNF5 sur la sortie quand aucun dépôt n’est configuré](https://github.com/rpm-software-management/dnf5/blob/main/doc/changes_from_dnf4.7.rst),
