@@ -8,7 +8,10 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from scripts.lib.toml_safety import TomlSafetyError, parse_toml_bytes
+try:
+    from .toml_safety import TomlSafetyError, parse_toml_bytes
+except ImportError:  # Running a sibling helper directly from scripts/lib.
+    from toml_safety import TomlSafetyError, parse_toml_bytes
 
 
 MAX_CONFIG_FILE_BYTES = 1_048_576
