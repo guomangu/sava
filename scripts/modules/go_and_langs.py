@@ -86,6 +86,7 @@ _MAX_CONFIG_TOOLS = 512
 _MAX_VERSIONS_PER_TOOL = 64
 _MAX_CONFIG_VERSION_REQUESTS = 4096
 _MAX_MISE_LOCK_ENTRIES = 4096
+_MAX_RAW_DIRECTORY_ENTRIES = 4096
 _EMPTY: dict[str, Any] = {
     "go_modules": [],
     "mise_tools": [],
@@ -677,6 +678,20 @@ def _unrecognized_mise(output: str) -> bool:
     return True
 
 
+def _bounded_scandir(directory: Path) -> tuple[list[os.DirEntry[str]], bool]:
+    """Read at most 4097 raw entries and discard an over-cap directory."""
+    entries: list[os.DirEntry[str]] = []
+    with os.scandir(directory) as iterator:
+        for entry in iterator:
+            if len(entries) == _MAX_RAW_DIRECTORY_ENTRIES:
+                # The 4097th entry proves the inventory is over cap. Returning
+                # from the context closes the iterator and discards the first
+                # 4096 entries so no order-dependent subset is exposed.
+                return [], True
+            entries.append(entry)
+    return entries, False
+
+
 def _go_modules(context: Mapping[str, Any], home: Path | None) -> tuple[list[str], bool]:
     if not _available(context, "go"):
         return [], False
@@ -707,10 +722,14 @@ def _go_modules(context: Mapping[str, Any], home: Path | None) -> tuple[list[str
         try:
             if directory.is_symlink() or not directory.is_dir():
                 continue
-            entries = sorted(os.scandir(directory), key=lambda entry: entry.name.casefold())
+            raw_entries, exceeded = _bounded_scandir(directory)
         except OSError:
             incomplete = True
             continue
+        if exceeded:
+            incomplete = True
+            continue
+        entries = sorted(raw_entries, key=lambda entry: (entry.name.casefold(), entry.name))
         candidates: list[os.DirEntry[str]] = []
         for entry in entries:
             try:
@@ -744,7 +763,7 @@ def _go_modules(context: Mapping[str, Any], home: Path | None) -> tuple[list[str
                     break
             if not found_module:
                 incomplete = True
-    return sorted(modules, key=str.casefold), incomplete
+    return sorted(modules, key=lambda module: (module.casefold(), module)), incomplete
 
 
 def _user_gems(context: Mapping[str, Any], home: Path | None) -> tuple[list[str], bool]:
@@ -772,10 +791,13 @@ def _user_gems(context: Mapping[str, Any], home: Path | None) -> tuple[list[str]
             return [], False
         if not specs.is_dir():
             return [], True
+        raw_entries, exceeded = _bounded_scandir(specs)
+        if exceeded:
+            return [], True
         names: set[str] = set()
         incomplete = False
-        entries = sorted(os.scandir(specs), key=lambda entry: entry.name.casefold())
-        for entry in entries[:4096]:
+        entries = sorted(raw_entries, key=lambda entry: (entry.name.casefold(), entry.name))
+        for entry in entries:
             if not entry.name.endswith(".gemspec") or entry.is_symlink() or not entry.is_file(follow_symlinks=False):
                 continue
             match = _GEMSPEC_RE.fullmatch(entry.name)
@@ -787,9 +809,7 @@ def _user_gems(context: Mapping[str, Any], home: Path | None) -> tuple[list[str]
                 incomplete = True
             else:
                 names.add(name)
-        if len(entries) > 4096:
-            incomplete = True
-        return sorted(names, key=str.casefold), incomplete
+        return sorted(names, key=lambda name: (name.casefold(), name)), incomplete
     except OSError:
         return [], True
 
