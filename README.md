@@ -91,11 +91,16 @@ tests/e2e/run_e2e.sh
 
 Il nécessite Podman en mode rootless et utilise des images Fedora versionnées
 pour le scénario Fedora 44 vers Fedora 45 (`fedora:44` puis `fedora:45`). Le
-runner prépare une copie du projet à partir d’une archive Git, et non du
-manifeste local ignoré. Il exécute Sava avec un HOME de fixture dans des
-répertoires temporaires; il ne lit donc pas le HOME réel de la personne ni son
-manifeste. Le runner ne demande pas d’intervention après son lancement et
-nettoie les conteneurs et fichiers temporaires, y compris lorsqu’une étape
+runner exige un arbre Git propre avant tout téléchargement ou build : les
+modifications suivies ou non suivies qui ne sont pas ignorées sont refusées
+avec un message générique, tandis que les fichiers ignorés comme le manifeste
+local ne bloquent pas le test. Il capture le hash du commit validé, prépare la
+copie du projet depuis ce commit avec une archive Git, puis affiche ce hash dans
+le résultat `E2E PASS`. Le test porte donc sur ce snapshot précis, jamais sur
+des changements locaux non commités. Il exécute Sava avec un HOME de fixture
+dans des répertoires temporaires; il ne lit donc pas le HOME réel de la personne
+ni son manifeste. Le runner ne demande pas d’intervention après son lancement
+et nettoie les conteneurs et fichiers temporaires, y compris lorsqu’une étape
 échoue.
 
 Le parcours vérifie l’exécution dans ces conteneurs, pas la disponibilité de
