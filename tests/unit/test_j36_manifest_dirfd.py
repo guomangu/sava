@@ -143,9 +143,11 @@ class ManifestDirfdPublicationTests(unittest.TestCase):
 
             real_mkdir = orchestrator.os.mkdir
             real_replace = orchestrator.os.replace
+            real_fchmod = orchestrator.os.fchmod
             swapped = False
             mkdir_modes: list[tuple[int, int | None]] = []
             replace_dirfds: list[tuple[int | None, int | None]] = []
+            fchmod_modes: list[tuple[int, int]] = []
 
             def mkdir_then_swap(path, mode=0o777, *, dir_fd=None):
                 nonlocal swapped
@@ -166,11 +168,18 @@ class ManifestDirfdPublicationTests(unittest.TestCase):
                     dst_dir_fd=dst_dir_fd,
                 )
 
+            def tracked_fchmod(descriptor: int, mode: int) -> None:
+                real_fchmod(descriptor, mode)
+                actual_mode = stat.S_IMODE(os.fstat(descriptor).st_mode)
+                fchmod_modes.append((mode, actual_mode))
+
             supported = set(orchestrator.os.supports_dir_fd)
             with mock.patch.object(
                 orchestrator.os, "mkdir", side_effect=mkdir_then_swap
             ) as mkdir_mock, mock.patch.object(
                 orchestrator.os, "replace", side_effect=replace_with_dirfds
+            ), mock.patch.object(
+                orchestrator.os, "fchmod", side_effect=tracked_fchmod
             ):
                 supported.add(mkdir_mock)
                 with mock.patch.object(orchestrator.os, "supports_dir_fd", supported):
@@ -189,6 +198,8 @@ class ManifestDirfdPublicationTests(unittest.TestCase):
             self.assertEqual(len(replace_dirfds), 1)
             self.assertIsNotNone(replace_dirfds[0][0])
             self.assertIsNotNone(replace_dirfds[0][1])
+            self.assertIn((0o700, 0o700), fchmod_modes)
+            self.assertIn((0o600, 0o600), fchmod_modes)
 
 
 if __name__ == "__main__":
