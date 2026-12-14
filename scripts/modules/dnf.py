@@ -117,11 +117,35 @@ def _parse_repo_ids(output: str) -> list[str]:
     return sorted(item for item in found if item is not None)
 
 
-def _parse_effective_repo_ids(output: str) -> list[str]:
-    section_lines = [line.strip() for line in output.splitlines() if line.strip().startswith("[") and line.strip().endswith("]")]
-    lines = section_lines or output.splitlines()
-    found = {_raw_repo_id(line) for line in lines}
-    return sorted(item for item in found if item is not None and item.casefold() != "main")
+def _parse_effective_repo_ids(output: str) -> tuple[list[str], bool]:
+    """Parse only the known text table fallback, distinguishing empty from unknown output."""
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    if not lines:
+        # DNF5 emits no text when no repositories are configured.
+        return [], True
+
+    header = " ".join(lines[0].casefold().split())
+    has_status = header == "repo id repo name status"
+    if header not in {"repo id repo name", "repo id repo name status"}:
+        return [], False
+
+    found: set[str] = set()
+    for line in lines[1:]:
+        columns = line.split()
+        if len(columns) < (3 if has_status else 2):
+            return [], False
+        candidate = columns[0]
+        if candidate.casefold() == "main":
+            continue
+        repo_id = _raw_repo_id(candidate)
+        if repo_id is None:
+            return [], False
+        if has_status and columns[-1].casefold() != "enabled":
+            # The command requested enabled repositories. An unexpected status
+            # means the text output cannot safely represent that inventory.
+            return [], False
+        found.add(repo_id)
+    return sorted(found), True
 
 
 def _ids_from_repo_json(value: Any) -> set[str]:
@@ -164,7 +188,7 @@ def _list_enabled_repo_ids(context: Mapping[str, Any], dnf: str = "dnf5") -> tup
     result = _run(context, [dnf, "repo", "list", "--enabled"])
     if result.returncode != 0:
         return [], False
-    return _parse_effective_repo_ids(result.stdout), True
+    return _parse_effective_repo_ids(result.stdout)
 
 
 def _config_boolean(config: Mapping[str, str], key: str, default: bool = False) -> bool:
