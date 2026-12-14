@@ -711,7 +711,12 @@ def _atomic_write_at(
                 raise DotfileEngineError("existing target changed before replacement")
         os.replace(temporary, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
         temporary = None
-        os.fsync(parent_fd)
+        # The file is already published; directory fsync only improves the
+        # durability of its name and must not turn success into failure.
+        try:
+            os.fsync(parent_fd)
+        except OSError:
+            pass
     except OSError as exc:
         raise DotfileEngineError("target file could not be written atomically") from exc
     finally:
