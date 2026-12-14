@@ -239,6 +239,14 @@ n’est effectué. Les descripteurs gardent l’objet répertoire déjà ouvert 
 mesure ne rend pas l’import transactionnel et ne garantit pas le confinement
 contre tout renommage ou déplacement concurrent. [Python 3.11 `os`](https://docs.python.org/3.11/library/os.html)
 
+Les marqueurs `{{HOME}}`, `{{USER}}`, `{{HOSTNAME}}`,
+`{{FEDORA_VERSION}}` et les valeurs `{{XDG_*_HOME}}` sont remplacés en une
+seule passe à partir du texte source. Un marqueur présent dans une valeur HOME
+ou XDG insérée reste donc littéral; les valeurs fournies ne sont pas rescannées.
+Si une valeur cible manque, le marqueur correspondant reste lui aussi dans le
+texte. Sava n’applique pas d’échappement propre au format avant la substitution.
+[Python 3.11 `re.sub`](https://docs.python.org/3.11/library/re.html#re.sub).
+
 Lorsqu’un fichier existant doit être remplacé, son backup conserve la signature
 du descripteur source : `st_dev`, `st_ino`, `st_size`,
 `stat.S_IMODE(st_mode)`, `st_mtime_ns` et `st_ctime_ns`.
