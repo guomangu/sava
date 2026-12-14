@@ -25,6 +25,45 @@ _ROOT = Path(__file__).resolve().parents[2]
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$")
 _VERSION_REQUEST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$")
 _EXACT_VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9]+){2,}(?:[-+][A-Za-z0-9.+-]+)?$")
+_MISE_LOCK_FORMATS = frozenset(range(7))
+_MISE_LOCK_TOP_LEVEL_FIELDS = frozenset(
+    {
+        "lockfile_version",
+        "tools",
+        "tool-stubs",
+        "conda-packages",
+        "package-pins",
+        "package-pin-conflicts",
+        "skills",
+    }
+)
+_MISE_LOCK_TOOL_FIELDS = frozenset(
+    {
+        "version",
+        "backend",
+        "options",
+        "specifiers",
+        "aube",
+        "uv",
+        "provenance",
+        "unsupported_platforms",
+        "repository_ids",
+        "url",
+        "url_api",
+        "checksum",
+        "checksum_source",
+        "install",
+        "additional_artifacts",
+        "conda_deps",
+        "signer",
+        "attested_by",
+        "size",
+        "provenance_verified",
+        "github_attestations",
+        "owner",
+        "platforms",
+    }
+)
 _COMPOSER_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,99}/[a-z0-9][a-z0-9_.-]{0,99}$")
 _GEMSPEC_RE = re.compile(r"^(.+)-[0-9][A-Za-z0-9.+_~-]*\.gemspec$")
 _GO_PATH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)+$")
@@ -42,6 +81,7 @@ _MAX_CONFIG_BYTES = 1024 * 1024
 _MAX_CONFIG_TOOLS = 512
 _MAX_VERSIONS_PER_TOOL = 64
 _MAX_CONFIG_VERSION_REQUESTS = 4096
+_MAX_MISE_LOCK_ENTRIES = 4096
 _EMPTY: dict[str, Any] = {
     "go_modules": [],
     "mise_tools": [],
@@ -299,6 +339,170 @@ def _mise_config_tools(home: Path | None) -> tuple[set[str], bool, bool]:
     """Compatibility helper returning the historical name-only result."""
     names, _versions, malformed, present = _read_mise_config_tools(home)
     return names, malformed, present
+
+
+def _lock_exact_version(value: Any) -> str | None:
+    version = _safe_version_request(value)
+    if version is None or not _is_exact_version_request(version):
+        return None
+    return version
+
+
+def _mise_lock_versions_for_tool(
+    raw_entries: Any,
+    requests: list[str],
+    lockfile_version: int,
+) -> tuple[list[str], bool]:
+    """Resolve one config tool's requests to exact, metadata-free lock versions."""
+    if isinstance(raw_entries, dict):
+        entries = [raw_entries]
+    elif isinstance(raw_entries, list) and all(isinstance(item, dict) for item in raw_entries):
+        entries = raw_entries
+    else:
+        return [], True
+    if not entries or len(entries) > _MAX_VERSIONS_PER_TOOL:
+        return [], True
+    if (
+        not requests
+        or len(requests) > _MAX_VERSIONS_PER_TOOL
+        or len(set(requests)) != len(requests)
+    ):
+        return [], True
+
+    exact_versions: list[str] = []
+    specifier_records: dict[str, list[str]] = {}
+    malformed = False
+    for entry in entries:
+        if any(key not in _MISE_LOCK_TOOL_FIELDS for key in entry):
+            malformed = True
+        version = _lock_exact_version(entry.get("version"))
+        if version is None:
+            malformed = True
+            exact_versions.append("")
+        else:
+            exact_versions.append(version)
+
+        options = entry.get("options", {})
+        if not isinstance(options, dict) or options:
+            malformed = True
+        if "aube" in entry or "uv" in entry:
+            malformed = True
+        if "platforms" in entry and not isinstance(entry["platforms"], dict):
+            malformed = True
+
+        if lockfile_version == 0:
+            if "specifiers" in entry:
+                malformed = True
+            continue
+
+        specifiers = entry.get("specifiers")
+        if not isinstance(specifiers, list) or not specifiers:
+            malformed = True
+            continue
+        safe_specifiers: list[str] = []
+        for raw_specifier in specifiers:
+            specifier = _safe_version_request(raw_specifier)
+            if specifier is None:
+                malformed = True
+                continue
+            safe_specifiers.append(specifier)
+        if len(set(safe_specifiers)) != len(safe_specifiers):
+            malformed = True
+        for specifier in safe_specifiers:
+            if version is not None:
+                specifier_records.setdefault(specifier, []).append(version)
+
+    if malformed:
+        return [], True
+
+    if lockfile_version == 0:
+        resolved: list[str] = []
+        for request in requests:
+            if _lock_exact_version(request) is None:
+                return [], True
+            matches = [
+                version
+                for version in exact_versions
+                if version == request
+            ]
+            if len(matches) != 1:
+                return [], True
+            resolved.append(matches[0])
+        return resolved, False
+
+    resolved = []
+    for request in requests:
+        matches = specifier_records.get(request, [])
+        if len(matches) != 1:
+            return [], True
+        resolved.append(matches[0])
+    return resolved, False
+
+
+def _read_mise_lock_versions(
+    home: Path | None,
+    config_names: set[str],
+    config_versions: dict[str, list[str]],
+) -> tuple[dict[str, list[str]], bool, bool]:
+    """Read exact global mise pins without retaining lock metadata or sidecars."""
+    if home is None:
+        return {}, False, False
+    path = home / ".config" / "mise" / "mise.lock"
+    try:
+        data = read_bounded_regular_file(
+            path,
+            max_bytes=_MAX_CONFIG_BYTES,
+            distinguish_missing=True,
+        )
+    except FileNotFoundError:
+        return {}, False, False
+    except JsonSafetyError:
+        return {name: [] for name in sorted(config_names, key=str.casefold)}, True, True
+
+    ordered_names = sorted(config_names, key=str.casefold)
+    empty = {name: [] for name in ordered_names}
+    try:
+        document = parse_toml_bytes(data, max_bytes=_MAX_CONFIG_BYTES)
+    except TomlSafetyError:
+        return empty, True, True
+
+    if any(key not in _MISE_LOCK_TOP_LEVEL_FIELDS for key in document):
+        return empty, True, True
+    raw_format = document.get("lockfile_version", 0)
+    if (
+        isinstance(raw_format, bool)
+        or not isinstance(raw_format, int)
+        or raw_format not in _MISE_LOCK_FORMATS
+    ):
+        return empty, True, True
+    lockfile_version = raw_format
+    raw_tools = document.get("tools", {})
+    if not isinstance(raw_tools, dict) or len(raw_tools) > _MAX_CONFIG_TOOLS:
+        return empty, True, True
+
+    total_entries = 0
+    for name in ordered_names:
+        raw_entries = raw_tools.get(name)
+        if isinstance(raw_entries, list):
+            total_entries += len(raw_entries)
+        elif isinstance(raw_entries, dict):
+            total_entries += 1
+    if total_entries > _MAX_MISE_LOCK_ENTRIES:
+        return empty, True, True
+
+    result: dict[str, list[str]] = {}
+    malformed = False
+    for name in ordered_names:
+        if name not in raw_tools:
+            result[name] = []
+            malformed = True
+            continue
+        versions, tool_bad = _mise_lock_versions_for_tool(
+            raw_tools[name], config_versions.get(name, []), lockfile_version
+        )
+        result[name] = versions
+        malformed |= tool_bad
+    return result, malformed, True
 
 
 def _sdkman_candidates(home: Path | None) -> tuple[list[str], bool]:
@@ -625,6 +829,13 @@ def _inventory(
         incomplete |= config_bad
         if config_names or config_bad:
             available.add("mise-config")
+        lock_versions, lock_bad, lock_present = _read_mise_lock_versions(
+            home, config_names, config_versions
+        )
+        if lock_present:
+            result["mise_lock_versions"] = lock_versions
+            available.add("mise-lock")
+        incomplete |= lock_bad
     if collect_asdf:
         if _available(context, "asdf"):
             available.add("asdf")
@@ -730,6 +941,27 @@ def _validate(payload: Mapping[str, Any]) -> dict[str, Any] | None:
             # item as the default when several versions are declared.
             versions[name] = list(checked)
         result[field] = dict(sorted(versions.items(), key=lambda item: item[0].casefold()))
+    if "mise_lock_versions" in payload:
+        raw_lock_versions = payload.get("mise_lock_versions")
+        if not isinstance(raw_lock_versions, dict) or len(raw_lock_versions) > _MAX_CONFIG_TOOLS:
+            return None
+        lock_versions: dict[str, list[str]] = {}
+        for raw_name, raw_versions in raw_lock_versions.items():
+            name = _safe_name(raw_name)
+            if name is None or not isinstance(raw_versions, list):
+                return None
+            if len(raw_versions) > _MAX_VERSIONS_PER_TOOL:
+                return None
+            checked = [_lock_exact_version(item) for item in raw_versions]
+            if any(item is None for item in checked):
+                return None
+            total_requests += len(checked)
+            if total_requests > _MAX_CONFIG_VERSION_REQUESTS:
+                return None
+            lock_versions[name] = list(checked)
+        result["mise_lock_versions"] = dict(
+            sorted(lock_versions.items(), key=lambda item: item[0].casefold())
+        )
     return result
 
 
@@ -754,6 +986,9 @@ def apply(payload: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, 
     mise_config_names = set(requested["mise_config_tools"]) | set(
         requested["mise_config_versions"]
     )
+    lock_mode = "mise_lock_versions" in payload
+    mise_lock_versions = requested.get("mise_lock_versions", {})
+    mise_config_names.update(mise_lock_versions)
     asdf_config_names = set(requested["asdf_config_tools"]) | set(
         requested["asdf_config_versions"]
     )
@@ -797,9 +1032,12 @@ def apply(payload: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, 
         ("mise", "mise_config_tools", "mise_config_versions"),
         ("asdf", "asdf_config_tools", "asdf_config_versions"),
     ):
-        version_map_present = versions_field in payload
-        version_map = requested[versions_field]
-        names = set(requested[field]) | set(version_map)
+        lock_aware = manager == "mise" and lock_mode
+        version_map_present = lock_aware or versions_field in payload
+        version_map = (
+            mise_lock_versions if lock_aware else requested[versions_field]
+        )
+        names = set(requested[field]) | set(requested[versions_field]) | set(version_map)
         if not names:
             continue
         if manager not in available:
