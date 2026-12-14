@@ -8,6 +8,7 @@ the command runner are injectable so callers can test error paths offline.
 from __future__ import annotations
 
 import http.client
+import inspect
 import io
 import json
 import math
@@ -281,12 +282,12 @@ class _DeadlineHTTPSHandler(urllib.request.HTTPSHandler):
                 **kwargs,
             )
 
-        return self.do_open(
-            connection_factory,
-            request,
-            context=self._context,
-            check_hostname=self._check_hostname,
-        )
+        connection_kwargs: dict[str, Any] = {
+            "context": getattr(self, "_context", None),
+        }
+        if "check_hostname" in inspect.signature(http.client.HTTPSConnection.__init__).parameters:
+            connection_kwargs["check_hostname"] = getattr(self, "_check_hostname", None)
+        return self.do_open(connection_factory, request, **connection_kwargs)
 
 
 def _remaining(deadline: float) -> float:
