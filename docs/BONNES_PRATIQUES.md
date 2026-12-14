@@ -40,6 +40,7 @@ Cette note synthétise des documentations primaires consultées pendant la conce
 ## Exécution sans invite
 
 - Après le lancement, fournir les réponses non interactives propres à chaque gestionnaire (`-y`, `--noninteractive`, stdin fermé) et ne jamais lancer une commande qui attend un secret ou une saisie.
+- Borner les sorties de chaque commande pendant leur lecture, et non après leur capture complète. En POSIX, drainer les deux flux concurremment évite les blocages de pipe; plafonner leur total empêche une commande bruyante de faire croître la mémoire sans limite. Sava refuse au-delà de 2 Mio, arrête et récolte le processus, puis renvoie une erreur générique sans sortie brute. La documentation Python précise que `communicate()` conserve ses données en mémoire et ne convient pas à une sortie large ou illimitée. [Documentation Python de `subprocess`](https://docs.python.org/3/library/subprocess.html#popen-objects)
 - Pour une action privilégiée, tenter uniquement une élévation non interactive (`sudo -n`). Si elle échoue, consigner le module comme partiel et continuer sans modifier la règle sudo ni attendre une saisie. Cette limite est nécessaire pour respecter l’absence d’interaction.
 - Les transferts et téléchargements doivent valider TLS et les signatures disponibles. Ne pas automatiser l’acceptation d’une nouvelle clé de dépôt, d’un compte, d’un CAPTCHA ou d’un avertissement de sécurité.
 - Une décision qui exige une identité ou un secret est hors du manifeste et reste volontairement non automatisée.
@@ -48,7 +49,7 @@ Cette note synthétise des documentations primaires consultées pendant la conce
 
 - Ansible apporte les idées d’idempotence, de mode check et de bilan d’exécution, sans imposer Ansible comme dépendance à Sava. [Playbooks Ansible](https://docs.ansible.com/projects/ansible/latest/user_guide/playbooks_intro.html)
 - chezmoi documente les templates pour adapter des fichiers à plusieurs machines et les règles d’exclusion; Sava retient ces idées tout en refusant le stockage de secrets dans le dépôt. [Usage de chezmoi](https://www.chezmoi.io/user-guide/frequently-asked-questions/usage/), [conception de chezmoi](https://www.chezmoi.io/user-guide/frequently-asked-questions/design/)
-- Topgrade automatise la mise à jour de plusieurs gestionnaires; Sava ne copie pas ses mécanismes, mais exporte les outils déclarés et laisse leurs versions se résoudre sur la cible. [Dépôt Topgrade](https://github.com/topgrade-rs/topgrade)
+- Topgrade automatise la mise à jour de plusieurs gestionnaires et centralise les commandes dans des helpers d’exécution vérifiés; Sava retient le principe d’un runner partagé et de résultats contrôlés, mais exporte les outils déclarés et laisse leurs versions se résoudre sur la cible. Aucun code tiers n’est repris. [Dépôt Topgrade](https://github.com/topgrade-rs/topgrade), [conventions de contribution](https://github.com/topgrade-rs/topgrade/blob/main/CONTRIBUTING.md)
 
 ## Conséquence pour Sava
 
