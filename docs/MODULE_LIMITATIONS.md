@@ -126,6 +126,25 @@ aux questions sans interaction.
 | Dépôts Git / Topgrade | Seules les destinations de dépôts déclarées dans la configuration Topgrade explicitement autorisée sont conservées. Sava ne collecte ni origine distante ni contenu, et ne clone rien. Sans origine publique approuvée, une destination absente sur la cible reste déclarative et l’import peut être `PARTIAL`. |
 | Extras système | Peut collecter les noms des unités user activées (`.service`, `.socket`, `.timer`) et les noms de polices, jamais les fichiers de polices. Les fichiers `.service`/`.socket`/`.timer` ne sont lus que depuis `.config/systemd/user/<nom>` et si le chemin exact est présent dans `modules.system_extras.user_unit_file_allow` **et** `dotfiles.allow`. Il n’y a pas de découverte automatique; les deux listes sont vides par défaut. L’import peut exécuter `systemctl --user enable` pour une unité déclarée, jamais `start`. Les firmwares sont exclus. |
 
+### Sauvegarde privée GNOME
+
+Avant toute écriture dconf ou installation d’extension, l’import sauvegarde
+localement la sortie de `dconf dump /org/gnome/` sous le HOME cible. Cette
+sauvegarde n’est ni ajoutée au manifeste ni exportée. Les composants de son
+chemin sont parcourus depuis descripteurs de répertoires sans suivre de lien
+symbolique; les répertoires créés par Sava sont privés (`0700`) et le fichier
+est créé exclusivement en mode `0600`. Le contenu est synchronisé après
+l’écriture, puis la synchronisation du dossier est tentée au mieux. Si le
+système de fichiers refuse ce dernier `fsync`, l’exécution conserve le succès
+du backup, mais son nom peut ne pas survivre à une panne. Si l’écriture du
+backup échoue, GNOME devient `PARTIAL` et aucune écriture dconf ni installation
+d’extension n’est lancée. L’absence des primitives `dir_fd` requises échoue
+fermée avec un diagnostic générique, sans écriture de configuration.
+[Python 3.11 `os.open`](https://docs.python.org/3.11/library/os.html#os.open),
+[chemins relatifs à `dir_fd`](https://docs.python.org/3.11/library/os.html#paths-relative-to-directory-descriptors)
+et [`os.supports_dir_fd`](https://docs.python.org/3.11/library/os.html#os.supports_dir_fd)
+documentent ces capacités et leur disponibilité dépendante de la plateforme.
+
 ### Inventaires Go et RubyGems
 
 Chaque répertoire `GOPATH/bin` et `specifications` RubyGems est borné à 4 096
