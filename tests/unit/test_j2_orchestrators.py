@@ -222,7 +222,7 @@ class OrchestratorCliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, [])
 
-    def test_entry_wrappers_run_install_first_and_forward_options(self) -> None:
+    def test_entry_wrappers_run_install_first_forward_options_and_propagate_exit_code(self) -> None:
         for operation in ("export", "import"):
             with self.subTest(operation=operation), tempfile.TemporaryDirectory() as temp_dir:
                 root = Path(temp_dir) / "portable-sava"
@@ -241,7 +241,8 @@ class OrchestratorCliTests(unittest.TestCase):
                 )
                 (fake_bin / "python3").write_text(
                     "#!/bin/sh\nprintf 'python\\n' >> \"$SAVA_ORDER_LOG\"\n"
-                    "printf '%s\\0' \"$@\" > \"$SAVA_PYTHON_ARGS\"\n",
+                    "printf '%s\\0' \"$@\" > \"$SAVA_PYTHON_ARGS\"\n"
+                    "exit 20\n",
                     encoding="utf-8",
                 )
                 (root / "install.sh").chmod(0o700)
@@ -272,7 +273,7 @@ class OrchestratorCliTests(unittest.TestCase):
                     check=False,
                 )
 
-                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.returncode, 20, result.stderr)
                 self.assertEqual(order.read_text(encoding="utf-8").splitlines(), ["install", "python"])
                 self.assertEqual(install_args.read_bytes().split(b"\0")[:-1], [b"--dry-run", b"--only", b"node"])
                 forwarded = python_args.read_bytes().split(b"\0")[:-1]
