@@ -207,6 +207,76 @@ class E2EGitSnapshotTests(unittest.TestCase):
         self.assertNotIn("sava-manifest.json", names)
         self.assertNotIn("RESTORE_REPORT.md", names)
 
+    def test_runner_cleans_tmp_when_chmod_fails_before_fixture_names_exist(self) -> None:
+        e2e_dir = self.root / "tests" / "e2e"
+        e2e_dir.mkdir(parents=True)
+        for source in (PROJECT_ROOT / "tests" / "e2e" / "run_e2e.sh", SNAPSHOT_CHECK):
+            target = e2e_dir / source.name
+            shutil.copy2(source, target)
+        _git(self.root, "add", "tests/e2e/run_e2e.sh", "tests/e2e/git_snapshot.sh")
+        _git(self.root, "commit", "--quiet", "-m", "fixture E2E runner")
+        runner = e2e_dir / "run_e2e.sh"
+
+        outside = Path(self.temp_dir.name)
+        fake_bin = outside / "fake-bin"
+        fake_bin.mkdir()
+        podman_trace = outside / "podman-calls.log"
+        chmod_trace = outside / "chmod-target.log"
+        e2e_tmp = outside / "private-tmp-parent"
+        e2e_tmp.mkdir()
+
+        fake_podman = fake_bin / "podman"
+        fake_podman.write_text(
+            "#!/bin/sh\n"
+            "printf '%s\\n' \"$*\" >> \"$SAVA_PODMAN_TRACE\"\n"
+            "if [ \"$1\" = info ]; then printf 'true\\n'; exit 0; fi\n"
+            "if [ \"$1\" = unshare ]; then exit 0; fi\n"
+            "exit 91\n",
+            encoding="utf-8",
+        )
+        fake_podman.chmod(0o700)
+
+        fake_chmod = fake_bin / "chmod"
+        fake_chmod.write_text(
+            "#!/bin/sh\n"
+            "printf '%s\\n' \"$2\" > \"$SAVA_CHMOD_TRACE\"\n"
+            "exit 73\n",
+            encoding="utf-8",
+        )
+        fake_chmod.chmod(0o700)
+
+        environment = os.environ.copy()
+        environment.update(
+            {
+                "PATH": str(fake_bin) + os.pathsep + os.defpath,
+                "SAVA_PODMAN_TRACE": str(podman_trace),
+                "SAVA_CHMOD_TRACE": str(chmod_trace),
+                "TMPDIR": str(e2e_tmp),
+            }
+        )
+        result = subprocess.run(
+            [str(runner)],
+            cwd=self.root,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+
+        self.assertEqual(result.returncode, 73, result.stderr)
+        self.assertNotIn("E2E PASS", result.stdout + result.stderr)
+        self.assertNotIn(str(e2e_tmp), result.stdout + result.stderr)
+        created_tmp = Path(chmod_trace.read_text(encoding="utf-8").strip())
+        self.assertTrue(created_tmp.is_relative_to(e2e_tmp))
+        self.assertFalse(created_tmp.exists(), "EXIT cleanup left the chmod-failure temp directory")
+        self.assertEqual(list(e2e_tmp.iterdir()), [])
+        self.assertEqual(
+            podman_trace.read_text(encoding="utf-8").splitlines(),
+            ["info --format {{.Host.Security.Rootless}}", "unshare true"],
+            "cleanup must skip Podman probes while fixture names are still empty",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

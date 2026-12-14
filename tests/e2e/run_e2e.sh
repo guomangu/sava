@@ -27,21 +27,16 @@ if ! timeout --signal=TERM --kill-after=2s 10s podman unshare true >/dev/null 2>
     skip 'Rootless Podman cannot create a user namespace.'
 fi
 
-TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/sava-e2e.XXXXXXXX") || fail 'Could not create a private temporary directory.'
-chmod 700 "$TMP_DIR"
-
-RUN_ID=${BASHPID:-$$}
-NAME_PREFIX="sava-e2e-${RUN_ID}"
-SOURCE_CONTAINER="${NAME_PREFIX}-f44"
-TARGET_CONTAINER="${NAME_PREFIX}-f45"
-SOURCE_IMAGE="localhost/${NAME_PREFIX}:f44"
-TARGET_IMAGE="localhost/${NAME_PREFIX}:f45"
-F44_BASE=registry.fedoraproject.org/fedora:44
-F45_BASE=registry.fedoraproject.org/fedora:45
-CONTEXT="$TMP_DIR/context"
-TRANSFER="$TMP_DIR/transfer"
-MANIFEST="$TRANSFER/sava-manifest.json"
-mkdir -p "$CONTEXT" "$TRANSFER"
+TMP_DIR=
+RUN_ID=
+NAME_PREFIX=
+SOURCE_CONTAINER=
+TARGET_CONTAINER=
+SOURCE_IMAGE=
+TARGET_IMAGE=
+CONTEXT=
+TRANSFER=
+MANIFEST=
 
 cleanup() {
     status=$?
@@ -49,6 +44,7 @@ cleanup() {
     cleanup_failed=0
 
     for container in "$SOURCE_CONTAINER" "$TARGET_CONTAINER"; do
+        [[ -n $container ]] || continue
         if podman container exists "$container" >/dev/null 2>&1; then
             if ! podman rm -f "$container" >/dev/null 2>&1; then
                 printf 'E2E CLEANUP FAILED: could not remove temporary container %s.\n' "$container" >&2
@@ -75,6 +71,7 @@ cleanup() {
     done
 
     for image in "$SOURCE_IMAGE" "$TARGET_IMAGE"; do
+        [[ -n $image ]] || continue
         if podman image exists "$image" >/dev/null 2>&1; then
             if ! podman image rm -f "$image" >/dev/null 2>&1; then
                 printf 'E2E CLEANUP FAILED: could not remove temporary image tag %s.\n' "$image" >&2
@@ -100,13 +97,13 @@ cleanup() {
         fi
     done
 
-    if [[ -e $TMP_DIR || -L $TMP_DIR ]]; then
+    if [[ -n $TMP_DIR && ( -e $TMP_DIR || -L $TMP_DIR ) ]]; then
         if ! rm -rf -- "$TMP_DIR"; then
             printf 'E2E CLEANUP FAILED: could not remove temporary directory %s.\n' "${TMP_DIR##*/}" >&2
             cleanup_failed=1
         fi
     fi
-    if [[ -e $TMP_DIR || -L $TMP_DIR ]]; then
+    if [[ -n $TMP_DIR && ( -e $TMP_DIR || -L $TMP_DIR ) ]]; then
         printf 'E2E CLEANUP FAILED: temporary directory %s remains.\n' "${TMP_DIR##*/}" >&2
         cleanup_failed=1
     fi
@@ -118,9 +115,26 @@ cleanup() {
     fi
     exit "$status"
 }
+
+TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/sava-e2e.XXXXXXXX") || fail 'Could not create a private temporary directory.'
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+chmod 700 "$TMP_DIR"
+
+RUN_ID=${BASHPID:-$$}
+NAME_PREFIX="sava-e2e-${RUN_ID}"
+SOURCE_CONTAINER="${NAME_PREFIX}-f44"
+TARGET_CONTAINER="${NAME_PREFIX}-f45"
+SOURCE_IMAGE="localhost/${NAME_PREFIX}:f44"
+TARGET_IMAGE="localhost/${NAME_PREFIX}:f45"
+F44_BASE=registry.fedoraproject.org/fedora:44
+F45_BASE=registry.fedoraproject.org/fedora:45
+CONTEXT="$TMP_DIR/context"
+TRANSFER="$TMP_DIR/transfer"
+MANIFEST="$TRANSFER/sava-manifest.json"
+mkdir -p "$CONTEXT" "$TRANSFER"
 
 # The clean-tree check pins a single immutable commit. The archive excludes the
 # real machine's ignored manifest and every HOME file, and contains only source
