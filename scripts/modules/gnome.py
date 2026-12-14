@@ -7,6 +7,7 @@ import getpass
 import os
 import re
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -294,42 +295,186 @@ def _render_variant(value: str, context: Mapping[str, Any]) -> str:
     return value
 
 
+def _private_backup_dirfd_supported() -> bool:
+    """Return whether the required Unix no-follow dirfd operations exist."""
+
+    if any(not hasattr(os, flag) for flag in ("O_NOFOLLOW", "O_DIRECTORY", "O_NONBLOCK")):
+        return False
+    required = (os.open, os.mkdir, os.stat, os.unlink)
+    return (
+        all(function in getattr(os, "supports_dir_fd", set()) for function in required)
+        and os.stat in getattr(os, "supports_follow_symlinks", set())
+        and callable(getattr(os, "fchmod", None))
+        and callable(getattr(os, "fstat", None))
+        and callable(getattr(os, "fsync", None))
+        and callable(getattr(os, "write", None))
+    )
+
+
+def _private_backup_directory_flags() -> int:
+    return os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+
+
+def _open_private_backup_home(home: Path) -> int:
+    """Open HOME one component at a time, refusing symlinks in its path."""
+
+    descriptor = os.open("/", _private_backup_directory_flags())
+    try:
+        for component in home.parts[1:]:
+            next_descriptor = os.open(
+                component,
+                _private_backup_directory_flags(),
+                dir_fd=descriptor,
+            )
+            os.close(descriptor)
+            descriptor = next_descriptor
+        return descriptor
+    except BaseException:
+        os.close(descriptor)
+        raise
+
+
+def _open_private_backup_directory(root_fd: int, components: tuple[str, ...]) -> int:
+    """Walk/create backup directories relative to an already-open directory."""
+
+    descriptor = os.dup(root_fd)
+    try:
+        for index, component in enumerate(components):
+            created = False
+            try:
+                next_descriptor = os.open(
+                    component,
+                    _private_backup_directory_flags(),
+                    dir_fd=descriptor,
+                )
+            except FileNotFoundError:
+                try:
+                    os.mkdir(component, 0o700, dir_fd=descriptor)
+                    created = True
+                except FileExistsError:
+                    # A concurrent creator is accepted only if openat below
+                    # confirms that it is a real, non-symlink directory.
+                    pass
+                next_descriptor = os.open(
+                    component,
+                    _private_backup_directory_flags(),
+                    dir_fd=descriptor,
+                )
+            if created or index == len(components) - 1:
+                os.fchmod(next_descriptor, 0o700)
+            os.close(descriptor)
+            descriptor = next_descriptor
+        return descriptor
+    except BaseException:
+        os.close(descriptor)
+        raise
+
+
 def _save_private_backup(context: Mapping[str, Any], contents: str) -> bool:
-    if len(contents.encode("utf-8")) > 5_000_000:
+    try:
+        encoded = contents.encode("utf-8")
+    except (AttributeError, UnicodeError):
+        return False
+    if len(encoded) > 5_000_000 or not _private_backup_dirfd_supported():
         return False
     home = context.get("home")
     backup_root = context.get("backup_root", context.get("backup_dir"))
-    if not isinstance(backup_root, (str, os.PathLike)):
-        if not isinstance(home, (str, os.PathLike)):
-            return False
-        backup_root = Path(home) / ".local" / "state" / "sava" / "backups"
     if not isinstance(home, (str, os.PathLike)):
         return False
-    home_path = Path(os.path.abspath(os.fspath(home)))
-    raw_backup_path = Path(backup_root)
-    if not raw_backup_path.is_absolute():
-        raw_backup_path = home_path / raw_backup_path
-    backup_path = Path(os.path.abspath(os.fspath(raw_backup_path)))
     try:
+        home_path = Path(os.path.abspath(os.fspath(home)))
+        if not isinstance(backup_root, (str, os.PathLike)):
+            backup_root = home_path / ".local" / "state" / "sava" / "backups"
+        raw_backup_path = Path(backup_root)
+        if not raw_backup_path.is_absolute():
+            raw_backup_path = home_path / raw_backup_path
+        backup_path = Path(os.path.abspath(os.fspath(raw_backup_path)))
         backup_path.relative_to(home_path)
+        relative_components = backup_path.relative_to(home_path).parts + ("gnome",)
     except ValueError:
         return False
-    target_dir = backup_path / "gnome"
-    try:
-        for component in (*target_dir.parents, target_dir):
-            if component.is_symlink():
-                return False
-        target_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if target_dir.is_symlink() or not target_dir.is_dir():
-            return False
-        os.chmod(target_dir, 0o700)
-        target = target_dir / f"dconf-before-{time.time_ns()}.ini"
-        fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
-            stream.write(contents)
-        return True
-    except OSError:
+    except (OSError, TypeError):
         return False
+    if any(component in {"", ".", ".."} for component in relative_components):
+        return False
+
+    home_fd: int | None = None
+    target_dir_fd: int | None = None
+    file_fd: int | None = None
+    filename = f"dconf-before-{time.time_ns()}.ini"
+    created_identity: tuple[int, int] | None = None
+    created = False
+    complete = False
+    try:
+        home_fd = _open_private_backup_home(home_path)
+        target_dir_fd = _open_private_backup_directory(home_fd, relative_components)
+
+        # Refuse any pre-existing entry, including symlinks and non-regular
+        # files. O_EXCL below closes the check/open race without following it.
+        try:
+            os.stat(filename, dir_fd=target_dir_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            return False
+
+        flags = (
+            os.O_WRONLY
+            | os.O_CREAT
+            | os.O_EXCL
+            | os.O_NOFOLLOW
+            | os.O_NONBLOCK
+            | getattr(os, "O_CLOEXEC", 0)
+        )
+        file_fd = os.open(filename, flags, 0o600, dir_fd=target_dir_fd)
+        created = True
+        metadata = os.fstat(file_fd)
+        created_identity = (metadata.st_dev, metadata.st_ino)
+        os.fchmod(file_fd, 0o600)
+
+        offset = 0
+        while offset < len(encoded):
+            written = os.write(file_fd, encoded[offset:])
+            if written <= 0:
+                raise OSError("short backup write")
+            offset += written
+        os.fsync(file_fd)
+        os.close(file_fd)
+        file_fd = None
+
+        # The contents are durable before the backup is considered usable.
+        # Directory fsync is best effort because some filesystems reject it.
+        try:
+            os.fsync(target_dir_fd)
+        except OSError:
+            pass
+        complete = True
+        return True
+    except (OSError, TypeError, ValueError):
+        return False
+    finally:
+        if created and not complete and target_dir_fd is not None:
+            try:
+                current = os.stat(filename, dir_fd=target_dir_fd, follow_symlinks=False)
+                if created_identity == (current.st_dev, current.st_ino):
+                    os.unlink(filename, dir_fd=target_dir_fd)
+            except OSError:
+                pass
+        if file_fd is not None:
+            try:
+                os.close(file_fd)
+            except OSError:
+                pass
+        if target_dir_fd is not None:
+            try:
+                os.close(target_dir_fd)
+            except OSError:
+                pass
+        if home_fd is not None:
+            try:
+                os.close(home_fd)
+            except OSError:
+                pass
 
 
 def _shell_version(context: Mapping[str, Any]) -> str | None:
