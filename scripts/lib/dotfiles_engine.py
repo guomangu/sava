@@ -11,6 +11,7 @@ from __future__ import annotations
 import errno
 import fnmatch
 import os
+import re
 import secrets
 import socket
 import stat
@@ -428,24 +429,23 @@ def _render_tokens(
 ) -> str:
     user = os.environ.get("USER") or home.name
     hostname = socket.gethostname()
-    rendered = content.replace(_HOME_TOKEN, str(home))
-    rendered = rendered.replace(_USER_TOKEN, user)
-    rendered = rendered.replace(_HOST_TOKEN, hostname)
     if fedora_version is None:
         fedora_version = os.environ.get("TARGET_FEDORA_VERSION")
     if fedora_version is None:
         fedora_version = _read_target_fedora_version()
-    if fedora_version is not None:
-        rendered = rendered.replace(_FEDORA_TOKEN, str(fedora_version))
-    xdg_values = {
+    substitutions = {
+        _HOME_TOKEN: str(home),
+        _USER_TOKEN: user,
+        _HOST_TOKEN: hostname,
         "{{XDG_CONFIG_HOME}}": os.environ.get("XDG_CONFIG_HOME", str(home / ".config")),
         "{{XDG_DATA_HOME}}": os.environ.get("XDG_DATA_HOME", str(home / ".local/share")),
         "{{XDG_CACHE_HOME}}": os.environ.get("XDG_CACHE_HOME", str(home / ".cache")),
         "{{XDG_STATE_HOME}}": os.environ.get("XDG_STATE_HOME", str(home / ".local/state")),
     }
-    for token, value in xdg_values.items():
-        rendered = rendered.replace(token, value)
-    return rendered
+    if fedora_version is not None:
+        substitutions[_FEDORA_TOKEN] = str(fedora_version)
+    marker_pattern = re.compile("|".join(re.escape(token) for token in substitutions))
+    return marker_pattern.sub(lambda match: substitutions[match.group(0)], content)
 
 
 def _read_target_fedora_version() -> str | None:
