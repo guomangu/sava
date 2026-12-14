@@ -40,14 +40,18 @@ class InstallBootstrapTests(unittest.TestCase):
         root = Path(temp_dir.name)
         fake_bin = root / "bin"
         fake_bin.mkdir()
+        simulated_system_bin = root / "system-bin"
+        simulated_system_bin.mkdir()
         trace = root / "commands.log"
         dnf_trace = root / "dnf.log"
         python_trace = root / "python.args"
+        path_sudo_marker = root / "path-sudo-executed"
         environment = {
             "PATH": str(fake_bin),
             "HOME": str(root / "fixture-home"),
             "SAVA_FAKE_BIN": str(fake_bin),
             "SAVA_TRACE": str(trace),
+            "SAVA_PATH_SUDO_MARKER": str(path_sudo_marker),
             "SAVA_DNF_TRACE": str(dnf_trace),
             "SAVA_PYTHON_TRACE": str(python_trace),
             "SAVA_DNF_EXIT": str(dnf_exit),
@@ -88,22 +92,29 @@ class InstallBootstrapTests(unittest.TestCase):
                 "exit \"$SAVA_DNF_EXIT\"\n",
             )
 
+        # This hostile PATH candidate must never be selected by install.sh.
+        _executable(
+            fake_bin / "sudo",
+            "#!/bin/sh\nprintf 'path-sudo\\n' >> \"$SAVA_TRACE\"\n"
+            "printf 'PATH_SUDO_SENTINEL\\n' > \"$SAVA_PATH_SUDO_MARKER\"\n"
+            "printf 'PATH_SUDO_SENTINEL\\n'\nexit 98\n",
+        )
         if sudo == "success":
             _executable(
-                fake_bin / "sudo",
-                "#!/bin/sh\nprintf 'sudo' >> \"$SAVA_TRACE\"\n"
+                simulated_system_bin / "sudo",
+                "#!/bin/sh\nprintf 'sudo-system' >> \"$SAVA_TRACE\"\n"
                 "for arg in \"$@\"; do printf ' <%s>' \"$arg\" >> \"$SAVA_TRACE\"; done\n"
                 "printf '\\n' >> \"$SAVA_TRACE\"\n"
                 "[ \"$1\" = '-n' ] || exit 91\nshift\n"
-                "while [ \"$#\" -gt 0 ] && [ \"$1\" = '--' ]; do shift; done\n"
+                "[ \"$1\" = '--' ] || exit 92\nshift\n"
                 "exec \"$@\"\n",
             )
         elif sudo == "failure":
             _executable(
-                fake_bin / "sudo",
-                "#!/bin/sh\nprintf 'sudo-failed\\n' >> \"$SAVA_TRACE\"\n"
-                "printf 'SUDO_STDOUT_SENTINEL\\n'\n"
-                "printf 'SUDO_STDERR_SENTINEL\\n' >&2\nexit 77\n",
+                simulated_system_bin / "sudo",
+                "#!/bin/sh\nprintf 'sudo-system-failed\\n' >> \"$SAVA_TRACE\"\n"
+                "printf 'SUDO_SYSTEM_STDOUT_SENTINEL\\n'\n"
+                "printf 'SUDO_SYSTEM_STDERR_SENTINEL\\n' >&2\nexit 77\n",
             )
 
         # Non-root execution must not elevate an arbitrary package-manager
@@ -113,6 +124,7 @@ class InstallBootstrapTests(unittest.TestCase):
         install_text = (PROJECT_ROOT / "install.sh").read_text(encoding="utf-8")
         install_text = install_text.replace("/usr/bin/dnf5", str(fake_bin / "dnf5"))
         install_text = install_text.replace("/usr/bin/dnf", str(fake_bin / "dnf"))
+        install_text = install_text.replace("/usr/bin/sudo", str(simulated_system_bin / "sudo"))
         if force_root and force_nonroot:
             raise ValueError("only one privilege branch can be simulated at a time")
         if force_root:
@@ -233,7 +245,7 @@ class InstallBootstrapTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(calls), 2)
         for call in calls:
-            self.assertIn("sudo <-n>", call)
+            self.assertIn("sudo-system <-n>", call)
             self.assertIn("/dnf5>", call)
         self.assertIn("<repo> <list> <--json> <--enabled> <fedora> <updates>", calls[0])
         self.assertIn("<--repo=fedora,updates> <install> <--assumeyes> <python3>", calls[1])
@@ -278,7 +290,7 @@ class InstallBootstrapTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 1)
         self.assertIn("repositories could not be validated", result.stderr.casefold())
-        self.assertEqual(calls, ["sudo-failed"])
+        self.assertEqual(calls, ["sudo-system-failed"])
         self.assertFalse(dnf_trace.exists())
         self.assertNotIn("SENTINEL", result.stdout + result.stderr)
 
