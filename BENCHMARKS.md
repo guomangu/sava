@@ -126,6 +126,30 @@ dotfiles; elles ne définissent pas la sémantique du dump de dépôts DNF5 ni l
 validation de ses options de confiance. Aucun code, dépendance ou format n’est
 repris. Score : `I=5`, `A=10`, `E=2`, `S=25`.
 
+### DNF5 — valider strictement l’inventaire texte des dépôts
+
+Consultation des sources : 2026-12-14; documentation `stable`, changelog et
+README amont sur la branche `main`.
+
+La documentation de `dnf5 repo list --json` définit une liste d’objets avec les
+champs `id` et `is_enabled`. Le parseur JSON reste la source privilégiée. Pour
+le repli texte, le changelog amont précise que l’absence de dépôts configurés
+produit une sortie vide; cette valeur vide doit donc rester un inventaire valide.
+Une sortie texte non vide qui ne correspond pas au tableau reconnu n’est pas un
+inventaire vide : Sava la marque indisponible et rend la collecte `PARTIAL`, sans
+en extraire de faux identifiant tiers. Les fixtures vérifient le tableau connu,
+l’inventaire vide et une sortie inconnue.
+
+Sources primaires : [commande DNF5 `repo list` et champs JSON](https://dnf5.readthedocs.io/en/stable/commands/repo.8.html);
+[changelog DNF5 sur la sortie quand aucun dépôt n’est configuré](https://github.com/rpm-software-management/dnf5/blob/main/doc/changes_from_dnf4.7.rst),
+branche `main`; [licence DNF5](https://github.com/rpm-software-management/dnf5#license).
+Le README amont distingue les programmes autonomes (`GPLv2+`) des bibliothèques
+(`LGPLv2.1+`); Sava appelle le binaire et ne lie pas ces bibliothèques. Ansible
+et chezmoi sont des comparaisons utiles pour l’application d’état ou de dotfiles,
+mais ne définissent pas le format de sortie DNF5 ni la validation de confiance
+de ses dépôts. Aucun code ni dépendance n’est repris. Score : `I=4`, `A=10`,
+`E=2`, `S=20`.
+
 ### OWASP et Ansible — erreurs et chemins dans les journaux E2E
 
 Consultation des sources : 2026-12-14.
