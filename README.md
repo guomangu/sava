@@ -193,6 +193,23 @@ renommage concurrent d’un répertoire déjà ouvert. Les primitives `dir_fd`
 varient selon la plateforme et ne sont disponibles que sur Unix ([Python 3.11,
 `os`](https://docs.python.org/3.11/library/os.html#os.supports_dir_fd)).
 
+Lorsqu’une cible doit être sauvegardée, Sava respecte le plafond de taille en
+vigueur, compare avant et après la copie son périphérique, inode, taille,
+`mtime_ns` et `ctime_ns`, et vérifie que tous les octets attendus ont été lus.
+Juste avant `os.replace`, le nom de la cible est inspecté sans suivre de lien
+et doit encore avoir cette signature. Si une
+modification observable est détectée, l’entrée échoue avec un état générique;
+les autres dotfiles continuent. L’identité du backup est vérifiée avant tout
+nettoyage. Si le `fstat` du nouveau backup échoue, Sava n’efface pas un nom
+dont l’identité est inconnue : un fichier vide privé peut rester en mode
+demandé `0600`, éventuellement restreint par l’umask, et la cible n’est pas
+remplacée. La précision des horodatages dépend du système de fichiers; ces
+contrôles ne forment pas un instantané transactionnel, et une modification
+après le dernier contrôle mais avant le remplacement reste possible. `--dry-run`
+ne crée ni backup ni fichier temporaire. [Champs de `os.stat_result` sous
+Python 3.11](https://docs.python.org/3.11/library/os.html#os.stat_result),
+[sémantique des horodatages d’inode Linux](https://man7.org/linux/man-pages/man7/inode.7.html).
+
 La sortie reste déterministe sur une source inchangée : Sava trie récursivement
 les clés des objets JSON et trie les collections sans ordre (paquets et
 identifiants, par exemple) au moment de leur collecte. Les tableaux de
