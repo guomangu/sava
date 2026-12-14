@@ -995,6 +995,48 @@ class GnomeExtensionInstallerTests(unittest.TestCase):
         self.assertEqual(commands[1][:2], ["gnome-extensions", "install"])
         self.assertEqual(commands[2], ["gnome-extensions", "enable", uuid])
 
+    def test_rejects_archive_with_corrupted_extension_payload_before_installing(self) -> None:
+        uuid = "sample-extension@example.invalid"
+        private_payload = b"J17_PRIVATE_EXTENSION_PAYLOAD"
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as archive_file:
+            archive_file.writestr(
+                "metadata.json",
+                json.dumps({"uuid": uuid, "shell-version": ["50"]}),
+            )
+            archive_file.writestr("extension.js", private_payload)
+
+        corrupted_archive = bytearray(buffer.getvalue())
+        payload_offset = corrupted_archive.find(private_payload)
+        self.assertGreaterEqual(payload_offset, 0)
+        corrupted_archive[payload_offset] ^= 0x01
+        archive_body = bytes(corrupted_archive)
+        with zipfile.ZipFile(io.BytesIO(archive_body)) as check_archive:
+            self.assertEqual(check_archive.testzip(), "extension.js")
+
+        api_body = json.dumps(
+            {"uuid": uuid, "shell_version_map": {"50": {"pk": 17}}}
+        ).encode("utf-8")
+        opener = self._opener(api_body, archive_body)
+        commands: list[list[str]] = []
+
+        def command_runner(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            commands.append(list(argv))
+            return subprocess.CompletedProcess(argv, 1, "", "")
+
+        code, detail = gnome_ext_installer.install_extension(
+            uuid,
+            "50.6",
+            command_runner=command_runner,
+            opener=opener,
+        )
+
+        self.assertEqual(code, 20)
+        self.assertEqual(len(opener.urls), 2)
+        self.assertEqual(commands, [["gnome-extensions", "info", uuid]])
+        self.assertNotIn("extension.js", detail)
+        self.assertNotIn(private_payload.decode("ascii"), detail)
+
     def test_rejects_incompatible_extension_before_download_or_install(self) -> None:
         uuid = "sample-extension@example.invalid"
 
