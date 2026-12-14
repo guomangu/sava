@@ -61,6 +61,8 @@ collect_extensions = true
 collect_mime_associations = true
 dconf_allow_prefixes = [
   "/org/gnome/desktop/interface/",
+  "/org/gnome/desktop/input-sources/",
+  "/org/gnome/desktop/wm/keybindings/",
   "/org/gnome/desktop/wm/preferences/",
   "/org/gnome/desktop/peripherals/",
   "/org/gnome/shell/keybindings/",
