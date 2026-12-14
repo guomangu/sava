@@ -153,6 +153,21 @@ dépassement, une erreur de lecture ou l’absence des primitives système
 nécessaires rend le module `PARTIAL` avec un diagnostic générique; une
 configuration facultative absente reste ignorée.
 
+Si `~/.config/mise/mise.lock` est présent, Sava peut associer aux demandes
+simples de `config.toml` les versions exactes déclarées dans les `specifiers`
+d’un format de lockfile pris en charge. Un lockfile invalide, incomplet ou
+impossible à lire rend le module `PARTIAL` sans repli vers `latest`; s’il est
+absent, le comportement précédent des demandes de version reste appliqué. Le
+fichier est lu sans suivre de lien symbolique sur aucun composant de son chemin,
+avec un plafond de 1 Mio; les liens, fichiers non réguliers, primitives
+indisponibles, erreurs de lecture ou formats TOML non pris en charge rendent
+également le module `PARTIAL`. L’extraction ne reprend ni URL, checksum,
+backend, options, provenance, signature ni sidecar de graphe de dépendances.
+Elle ne rétablit donc pas les garanties d’intégrité d’une installation mise
+avec `--locked`. Voir la [documentation du lockfile mise](https://mise.jdx.dev/dev-tools/mise-lock.html), sa
+[référence de format](https://mise.jdx.dev/dev-tools/mise-lock-reference.html)
+et les [réglages mise](https://mise.jdx.dev/configuration/settings.html).
+
 Un mode `--dry-run` ne publie pas de manifeste et n’écrit pas de rapport, même
 si son code est `20`. Pour traiter explicitement un export partiel dans un
 script shell, capturez le code avant de l’interpréter :
