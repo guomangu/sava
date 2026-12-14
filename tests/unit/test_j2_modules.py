@@ -494,8 +494,12 @@ class DnfModuleTests(unittest.TestCase):
                 '======== "fedora" repository configuration: ========\n'
                 "enabled = 1\n"
                 "pkg_gpgcheck = 1\n"
+                "baseurl =\n"
                 "metalink = https://mirrors.fedoraproject.org/metalink?repo=fedora-45&arch=x86_64\n"
+                "mirrorlist\n"
                 f"gpgkey = {key_path.as_uri()}\n"
+                "proxy_password\n"
+                "proxy_username\n"
             )
             runner = self.Runner(
                 release="45",
