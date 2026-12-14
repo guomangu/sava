@@ -298,7 +298,7 @@ class E2EGitSnapshotTests(unittest.TestCase):
 
         real_tmp_parent = outside / "physical-tmp-root"
         real_tmp_parent.mkdir()
-        alias_tmp_parent = outside / "logical-tmp-root"
+        alias_tmp_parent = outside / "logical-[x]-tmp-root"
         alias_tmp_parent.symlink_to(real_tmp_parent, target_is_directory=True)
 
         fake_podman = fake_bin / "podman"
