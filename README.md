@@ -70,7 +70,7 @@ contenu des fichiers, ni valeurs sensibles.
 | `0` | Aucun module `PARTIAL` ou `FAILED`. Des modules `SKIPPED` peuvent être présents. |
 | `20` | Au moins un module est `PARTIAL`, sans échec fatal; les autres modules continuent. L’export réel publie le manifeste si son audit complet réussit. L’import réel écrit le rapport de restauration. |
 | `1` | Un module est `FAILED` ou une erreur générale survient. Un nom de module inconnu dans `--only`/`--skip` renvoie aussi ce code. |
-| `2` | `SecurityAbort` refuse l’opération, ou argparse rejette la syntaxe ou une option inconnue. |
+| `2` | Le contrôle de sécurité bloque l’opération, ou argparse rejette la syntaxe ou une option inconnue. |
 
 Si un module échoue, l’export conserve le manifeste existant sans en publier un
 nouveau. L’import continue les modules indépendants et écrit
