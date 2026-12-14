@@ -54,20 +54,29 @@ class OrchestratorCliTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, 2)
 
     def test_runtime_runner_closes_stdin_and_never_uses_shell(self) -> None:
-        with patch("scripts.lib.runtime.subprocess.run") as run:
-            run.return_value = subprocess.CompletedProcess(["true"], 0, "", "")
-            runner = make_command_runner(no_sudo=True)
-            result = runner(["true"])
-            self.assertEqual(result.returncode, 0)
-            kwargs = run.call_args.kwargs
-            self.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
-            self.assertEqual(kwargs["stdout"], subprocess.PIPE)
-            self.assertEqual(kwargs["stderr"], subprocess.PIPE)
-            self.assertNotIn("shell", kwargs)
+        runner = make_command_runner(no_sudo=True)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            shell_target = Path(temp_dir) / "should-not-exist"
+            shell_metacharacters = f"; touch {shell_target}"
+            result = runner(
+                [
+                    sys.executable,
+                    "-c",
+                    "import json, os, sys; print(json.dumps({'stdin': sys.stdin.read(), 'arg': sys.argv[1], 'cwd': os.getcwd()}))",
+                    shell_metacharacters,
+                ]
+            )
 
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(
+                json.loads(result.stdout),
+                {"stdin": "", "arg": shell_metacharacters, "cwd": "/"},
+            )
+            self.assertFalse(shell_target.exists())
+
+        with patch("scripts.lib.runtime.os.geteuid", return_value=1000):
             blocked = runner(["dnf5", "install", "sample"], privileged=True)
-            self.assertEqual(blocked.returncode, 77)
-            self.assertEqual(run.call_count, 1)
+        self.assertEqual(blocked.returncode, 77)
 
     def test_runtime_runner_uses_deterministic_environment_and_strips_sensitive_values(self) -> None:
         sentinels = {
@@ -94,22 +103,22 @@ class OrchestratorCliTests(unittest.TestCase):
             os.environ,
             {**sentinels, **safe_session, "PATH": "/tmp/sava-fake-bin:/usr/bin:/tmp/sava-fake-bin:relative-bin"},
             clear=False,
-        ), patch("scripts.lib.runtime.subprocess.run") as run:
-            run.return_value = subprocess.CompletedProcess(["npm", "--version"], 0, "10.0.0", "")
+        ):
             runner = make_command_runner(home="/tmp/sava-test-home", no_sudo=True)
-            first = runner(["npm", "--version"])
-            second = runner(["npm", "--version"])
+            child_code = (
+                "import json, os; names = "
+                + repr(list(sentinels) + list(safe_session) + ["HOME", "PATH"])
+                + "; print(json.dumps({name: os.environ.get(name) for name in names}))"
+            )
+            first = runner([sys.executable, "-c", child_code])
+            second = runner([sys.executable, "-c", child_code])
 
         self.assertEqual(first.returncode, 0)
         self.assertEqual(second.returncode, 0)
-        self.assertEqual(run.call_count, 2)
-        first_child = run.call_args_list[0].kwargs
-        second_child = run.call_args_list[1].kwargs
-        child_environment = first_child["env"]
-        self.assertEqual(Path(first_child["cwd"]).resolve(), Path("/"))
-        self.assertEqual(Path(second_child["cwd"]).resolve(), Path("/"))
+        child_environment = json.loads(first.stdout)
+        second_environment = json.loads(second.stdout)
         self.assertEqual(child_environment["HOME"], "/tmp/sava-test-home")
-        self.assertEqual(child_environment["PATH"], second_child["env"]["PATH"])
+        self.assertEqual(child_environment["PATH"], second_environment["PATH"])
         self.assertEqual(
             child_environment["PATH"],
             os.pathsep.join(
@@ -130,7 +139,7 @@ class OrchestratorCliTests(unittest.TestCase):
             ),
         )
         for name, value in sentinels.items():
-            self.assertNotIn(name, child_environment)
+            self.assertIsNone(child_environment[name])
             self.assertNotIn(value, child_environment.values())
         for name, value in safe_session.items():
             self.assertEqual(child_environment[name], value)
