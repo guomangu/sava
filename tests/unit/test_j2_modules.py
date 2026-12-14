@@ -336,13 +336,21 @@ class DnfModuleTests(unittest.TestCase):
             repo_ids: list[str] | None = None,
             available_packages: str = "vim-enhanced\n",
             userinstalled_packages: str = "vim-enhanced\nkernel-core\nfedora-release\n",
+            repo_json_output: str | None = None,
+            repo_text_output: str | None = None,
         ) -> None:
             self.release = release
             self.key_path = key_path
             self.configs = configs or {}
-            self.repo_ids = repo_ids or ["main", "fedora", "updates", "rpmfusion-free"]
+            self.repo_ids = (
+                ["main", "fedora", "updates", "rpmfusion-free"]
+                if repo_ids is None
+                else list(repo_ids)
+            )
             self.available_packages = available_packages
             self.userinstalled_packages = userinstalled_packages
+            self.repo_json_output = repo_json_output
+            self.repo_text_output = repo_text_output
             self.calls: list[tuple[list[str], dict[str, object]]] = []
 
         def __call__(self, argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
@@ -350,11 +358,16 @@ class DnfModuleTests(unittest.TestCase):
             if argv[1:2] == ["repoquery"] and "--userinstalled" in argv:
                 return subprocess.CompletedProcess(argv, 0, self.userinstalled_packages, "")
             if argv[1:4] == ["repo", "list", "--enabled"] and argv[-1:] == ["--json"]:
-                ids = self.repo_ids
-                data = json.dumps([{"repo_id": item, "enabled": True} for item in ids])
+                data = self.repo_json_output
+                if data is None:
+                    data = json.dumps([{"repo_id": item, "enabled": True} for item in self.repo_ids])
                 return subprocess.CompletedProcess(argv, 0, data, "")
             if argv[1:3] == ["repo", "list"]:
-                table = "repo id repo name status\n" + "\n".join(f"{item} Repository enabled" for item in self.repo_ids) + "\n"
+                table = self.repo_text_output
+                if table is None:
+                    table = "repo id repo name status\n" + "\n".join(
+                        f"{item} Repository enabled" for item in self.repo_ids
+                    ) + "\n"
                 return subprocess.CompletedProcess(argv, 0, table, "")
             if argv[1].startswith("--dump-repo-config="):
                 repo_id = argv[1].split("=", 1)[1]
@@ -399,6 +412,93 @@ class DnfModuleTests(unittest.TestCase):
                 self.assertIn(["dnf5", "repo", "list", "--enabled", "--json"], commands)
                 self.assertFalse(any(any(argument.startswith("--dump-repo-config=") for argument in call) for call in commands))
                 self.assertFalse(any("/etc/yum.repos.d" in argument for call in commands for argument in call))
+
+    def test_collection_preserves_valid_tabular_repository_fallback(self) -> None:
+        runner = self.Runner(
+            repo_ids=["fedora", "updates", "rpmfusion-free"],
+            repo_json_output="[]",
+            repo_text_output=(
+                "repo id repo name status\n"
+                "fedora Repository enabled\n"
+                "updates Repository enabled\n"
+                "rpmfusion-free Repository enabled\n"
+            ),
+        )
+
+        payload, code, detail = dnf.collect(
+            {"dnf_command": "dnf5", "source_fedora_version": "45", "run_command": runner}
+        )
+
+        self.assertEqual(code, 0, detail)
+        self.assertEqual(payload["packages"], ["vim-enhanced"])
+        self.assertEqual(payload["third_party_repository_ids"], ["rpmfusion-free"])
+        self.assertFalse(payload["repository_auto_enable"])
+        commands = [call for call, _kwargs in runner.calls]
+        self.assertIn(["dnf5", "repo", "list", "--enabled", "--json"], commands)
+        self.assertIn(["dnf5", "repo", "list", "--enabled"], commands)
+
+    def test_collection_accepts_documented_repo_json_id_fields_without_text_fallback(self) -> None:
+        for release in ("44", "45"):
+            with self.subTest(fedora_release=release):
+                runner = self.Runner(
+                    release=release,
+                    repo_ids=[],
+                    repo_json_output=json.dumps(
+                        [
+                            {"id": "fedora", "is_enabled": True},
+                            {"id": "rpmfusion-free", "is_enabled": True},
+                        ]
+                    ),
+                    repo_text_output="unexpected fallback must not be used",
+                )
+
+                payload, code, detail = dnf.collect(
+                    {"dnf_command": "dnf5", "source_fedora_version": release, "run_command": runner}
+                )
+
+                self.assertEqual(code, 0, detail)
+                self.assertEqual(payload["packages"], ["vim-enhanced"])
+                self.assertEqual(payload["third_party_repository_ids"], ["rpmfusion-free"])
+                commands = [call for call, _kwargs in runner.calls]
+                self.assertIn(["dnf5", "repo", "list", "--enabled", "--json"], commands)
+                self.assertNotIn(["dnf5", "repo", "list", "--enabled"], commands)
+
+    def test_collection_accepts_empty_effective_repository_inventory(self) -> None:
+        runner = self.Runner(repo_ids=[], repo_json_output="[]", repo_text_output="")
+
+        payload, code, detail = dnf.collect(
+            {"dnf_command": "dnf5", "source_fedora_version": "45", "run_command": runner}
+        )
+
+        self.assertEqual(code, 0, detail)
+        self.assertEqual(payload["packages"], ["vim-enhanced"])
+        self.assertEqual(payload["third_party_repository_ids"], [])
+        commands = [call for call, _kwargs in runner.calls]
+        self.assertIn(["dnf5", "repo", "list", "--enabled", "--json"], commands)
+        self.assertIn(["dnf5", "repo", "list", "--enabled"], commands)
+
+    def test_collection_marks_unknown_repository_text_partial_without_false_ids(self) -> None:
+        unexpected_id = "Unexpected-DNF-format"
+        runner = self.Runner(
+            repo_ids=[],
+            repo_json_output="[]",
+            repo_text_output=f"{unexpected_id} repository output changed\n",
+        )
+
+        payload, code, detail = dnf.collect(
+            {"dnf_command": "dnf5", "source_fedora_version": "45", "run_command": runner}
+        )
+
+        self.assertEqual(code, 20, detail)
+        self.assertIn("unavailable", detail)
+        self.assertNotIn(unexpected_id, detail)
+        self.assertEqual(payload["packages"], ["vim-enhanced"])
+        self.assertEqual(payload["third_party_repository_ids"], [])
+        self.assertNotIn(unexpected_id, payload["third_party_repository_ids"])
+        commands = [call for call, _kwargs in runner.calls]
+        self.assertIn(["dnf5", "repo", "list", "--enabled", "--json"], commands)
+        self.assertIn(["dnf5", "repo", "list", "--enabled"], commands)
+        self.assertFalse(any("--available" in call or "install" in call for call in commands))
 
     def test_collection_bytes_are_reproducible_across_set_inventory_order(self) -> None:
         observations = [
