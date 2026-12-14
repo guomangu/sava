@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import http.client
+import socketserver
 import subprocess
 import threading
 import time
@@ -85,6 +86,32 @@ class _FixtureHandler(BaseHTTPRequestHandler):
             return
 
         self.send_error(404)
+
+
+class _HeaderDeadlineServer(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+class _TrickledHeaderHandler(socketserver.BaseRequestHandler):
+    def handle(self) -> None:
+        self.request.settimeout(1.0)
+        request = bytearray()
+        try:
+            while b"\r\n\r\n" not in request:
+                chunk = self.request.recv(4096)
+                if not chunk:
+                    return
+                request.extend(chunk)
+            self.request.sendall(b"HTTP/1.1 200 OK\r\n")
+            header = b"X-Slow-Header: " + b"x" * 64 + b"\r\nContent-Length: 0\r\n\r\n"
+            for byte in header:
+                self.request.sendall(bytes((byte,)))
+                time.sleep(0.02)
+        except OSError:
+            # The client is expected to close the stream when the total
+            # deadline expires while HTTPResponse.begin() is parsing headers.
+            return
 
 
 class _LoopbackOpener:
@@ -212,6 +239,55 @@ class GnomeResponseDeadlineTests(unittest.TestCase):
         self.assertEqual(len(opener.responses), 1)
         self.assertGreaterEqual(opener.responses[0].close_calls, 1)
         self.assertTrue(opener.responses[0].isclosed())
+
+    def test_trickled_response_header_expires_during_begin_and_closes_stream(self) -> None:
+        server = _HeaderDeadlineServer(("127.0.0.1", 0), _TrickledHeaderHandler)
+        server_thread = threading.Thread(
+            target=server.serve_forever,
+            kwargs={"poll_interval": 0.01},
+            daemon=True,
+        )
+        server_thread.start()
+        connection = http.client.HTTPConnection(
+            "127.0.0.1",
+            server.server_address[1],
+            timeout=0.5,
+        )
+        responses: list[http.client.HTTPResponse] = []
+        response_sockets: list[Any] = []
+        started = time.monotonic()
+        deadline = started + 0.15
+
+        def response_factory(sock: Any, *args: Any, **kwargs: Any) -> http.client.HTTPResponse:
+            response_sockets.append(sock)
+            response = installer._DeadlineHTTPResponse(
+                sock,
+                *args,
+                deadline=deadline,
+                operation_timeout=0.5,
+                **kwargs,
+            )
+            responses.append(response)
+            return response
+
+        connection.response_class = response_factory
+        try:
+            connection.request("GET", "/", headers={"Connection": "close"})
+            with self.assertRaises((OSError, http.client.HTTPException, TimeoutError)):
+                connection.getresponse()
+            elapsed = time.monotonic() - started
+
+            self.assertLess(elapsed, 1.0, f"begin() exceeded its deadline too slowly: {elapsed:.3f}s")
+            self.assertEqual(len(responses), 1)
+            self.assertTrue(responses[0].isclosed())
+            self.assertIsNone(responses[0].fp)
+            self.assertEqual(len(response_sockets), 1)
+            self.assertEqual(response_sockets[0].fileno(), -1)
+        finally:
+            connection.close()
+            server.shutdown()
+            server.server_close()
+            server_thread.join(timeout=2)
 
     def test_oversized_response_is_refused_and_closed(self) -> None:
         opener = self._opener("/oversized")
