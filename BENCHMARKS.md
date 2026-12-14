@@ -100,6 +100,31 @@ Le [dépôt amont Ansible](https://github.com/ansible/ansible) indique
 d’idempotence; aucune portion de code, dépendance ou syntaxe de playbook n’est
 reprise.
 
+### OWASP et Ansible — erreurs et chemins dans les journaux E2E
+
+Consultation des sources : 2026-12-14.
+
+L’échec d’un build Podman peut laisser le chemin racine de `TMPDIR` dans les
+messages d’erreur imprimés par le runner. L’[OWASP Error Handling Cheat
+Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Error_Handling_Cheat_Sheet.html)
+recommande de ne pas exposer les détails internes dans les réponses d’erreur;
+la faiblesse [CWE-209](https://cwe.mitre.org/data/definitions/209.html)
+cite notamment les chemins complets comme information d’environnement qui peut
+être révélée. Sava garde les lignes de diagnostic utiles au build et masque
+uniquement le préfixe du dossier temporaire dans l’extrait affiché, au lieu de
+publier le journal complet.
+
+La documentation Ansible sur la
+[journalisation et `no_log`](https://docs.ansible.com/projects/ansible/latest/reference_appendices/logging.html)
+explique que les journaux peuvent exposer les valeurs sensibles et que `no_log`
+ne couvre pas toutes les sorties de débogage ou de bibliothèques. Cette limite
+confirme qu’une sortie doit être examinée à son point d’émission; Sava applique
+ici une redaction ciblée des chemins dans les deux diagnostics de build, sans
+reprendre le mécanisme Ansible. Le dépôt Ansible indique
+[GNU GPL-3.0-or-later](https://github.com/ansible/ansible/blob/devel/COPYING),
+vérifié à la date de consultation; aucun code, format ou dépendance n’est repris.
+Score : `I=5`, `A=10`, `E=2`, `S=25`.
+
 ## Registre des décisions
 
 Lors d’un nouveau benchmark, ajouter une entrée datée contenant :
