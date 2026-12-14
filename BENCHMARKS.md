@@ -86,6 +86,15 @@ ses familles, sans demander aux scripts une liste de confirmations. Le modèle
 de playbooks et l’orchestration générale d’Ansible ne sont pas requis par le
 transfert entre deux postes Fedora.
 
+Le module [`ansible.builtin.file`](https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/file_module.html)
+traite `mode` comme un attribut de l’état demandé; les modes check et diff
+permettent de voir qu’une permission doit changer avant son application.
+Sava reprend seulement cette idée de convergence explicite : si le contenu
+correspond mais que le mode effectif diffère du `0600` ou `0644` déclaré, il
+fait un backup puis remplace atomiquement le fichier; une importation suivante
+ne le réécrit pas. Le check/diff Ansible, ses playbooks et son implémentation
+ne sont pas repris.
+
 Le [dépôt amont Ansible](https://github.com/ansible/ansible) indique
 **GNU GPL-3.0-or-later**. Sava retient les principes de simulation et
 d’idempotence; aucune portion de code, dépendance ou syntaxe de playbook n’est
