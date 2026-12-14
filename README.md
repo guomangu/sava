@@ -54,7 +54,11 @@ publication atomique. Un état `PARTIAL` n’empêche pas la publication si l’
 global réussit; un audit de sécurité échoué ne remplace jamais le manifeste
 existant. L’import valide le fichier avant de traiter ses modules, crée un
 backup privé avant de remplacer un réglage existant et écrit
-`RESTORE_REPORT.md` avec les états de restauration.
+`RESTORE_REPORT.md` avec les états de restauration. Le manifeste importé est
+borné à 16 Mio par défaut et à 128 niveaux de structure (objet racine au
+niveau 1). Ces contrôles et le rejet des clés JSON dupliquées précèdent l’audit
+récursif et tout appel de module. Un dépassement arrête l’import avec un
+message générique; aucun module, backup ou rapport n’est lancé.
 
 La sortie reste déterministe sur une source inchangée : Sava trie récursivement
 les clés des objets JSON et trie les collections sans ordre (paquets et
