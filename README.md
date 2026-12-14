@@ -60,6 +60,15 @@ niveau 1). Ces contrôles et le rejet des clés JSON dupliquées précèdent l�
 récursif et tout appel de module. Un dépassement arrête l’import avec un
 message générique; aucun module, backup ou rapport n’est lancé.
 
+L’entrée bas niveau `scripts/lib/dotfiles_engine.py --apply FILE` applique la
+même politique au JSON de dotfiles : 16 Mio maximum, 128 niveaux (racine
+comprise), aucune clé dupliquée, et un fichier source régulier dont aucun
+composant du chemin n’est un lien symbolique. Une entrée invalide est refusée
+avec le code `2` et un message générique, avant toute écriture de destination,
+backup ou rapport. `--dry-run` affiche le plan sans écrire; `--home` choisit la
+racine de destination. Pour les vérifications, utilisez toujours un HOME de
+fixture temporaire plutôt que le HOME de la session.
+
 La sortie reste déterministe sur une source inchangée : Sava trie récursivement
 les clés des objets JSON et trie les collections sans ordre (paquets et
 identifiants, par exemple) au moment de leur collecte. Les tableaux de

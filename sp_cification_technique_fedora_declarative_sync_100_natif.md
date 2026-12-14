@@ -188,7 +188,7 @@ Chaque collecteur s'auto-détecte : si un écosystème n'est pas installé sur l
     - Configs de terminaux si présentes (`~/.config/ghostty/config`, `~/.config/kitty/kitty.conf`, `~/.config/alacritty/alacritty.toml`, `~/.config/wezterm/`).
   - **Git (assainissement chirurgical) :** Parse `~/.gitconfig` et extrait dans `dotfiles/gitconfig.base` **uniquement** les préférences neutres (alias, `init.defaultBranch`, `pull.rebase`, `core.editor`, `diff`, `merge`, `delta`), en **supprimant impérativement** `[user]`, `[credential]`, `[gpg]` et toute section `[url ...]` contenant un token.
 - **Restauration :**
-  - Exécute `dotfiles_engine.py --apply` : sauvegarde tout fichier existant dans `~/.local/state/fedora-declarative-sync/backups/<timestamp>/`, remplace `{{HOME}}` par `$HOME` et déploie les fichiers.
+  - Exécute `dotfiles_engine.py --apply` : remplace `{{HOME}}` par `$HOME`, sauvegarde les destinations existantes et déploie les fichiers. L’entrée CLI refuse avant toute écriture un JSON de plus de 16 Mio, de plus de 128 niveaux (racine incluse) ou contenant des clés dupliquées. Son fichier source doit être régulier et sans lien symbolique sur chaque composant du chemin; les refus renvoient le code `2` avec un message générique, sans toucher aux destinations ni créer de backup ou rapport. `--dry-run` calcule le plan sans écrire, et les vérifications utilisent un HOME de fixture temporaire via `--home`.
   - Pour Git : applique `gitconfig.base` (ou l'inclut proprement via `[include] path = ~/.config/git/base.gitconfig` afin de laisser `~/.gitconfig` libre pour `user.name` et `user.email` que l'utilisateur configurera).
   - Réinstalle Oh My Zsh / Fisher / TPM de manière non-interactive et propose/applique `chsh` si le shell cible diffère.
 
