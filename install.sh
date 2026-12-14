@@ -54,24 +54,151 @@ if [[ -z $dnf_command ]]; then
     exit 1
 fi
 
+if ((EUID != 0)); then
+    sudo_command=$(type -P sudo 2>/dev/null || true)
+    if [[ -z $sudo_command ]]; then
+        printf 'sava: Python 3.11+ is missing and non-interactive administrative access is unavailable.\n' >&2
+        exit 1
+    fi
+fi
+
+run_dnf() {
+    if ((EUID == 0)); then
+        "$dnf_command" "$@"
+    else
+        "$sudo_command" -n -- "$dnf_command" "$@"
+    fi
+}
+
+# DNF5's default `repo list --json` view contains enabled repositories only.
+# Parse its documented array schema without jq/Python: accepting an unknown or
+# malformed shape would make a later --repo option capable of re-enabling a
+# repository that was intentionally disabled.
+enabled_fedora_repo_ids() {
+    local repo_json line trimmed object_id object_enabled selected
+    local array_started=false array_ended=false in_object=false
+    local object_count=0 object_field_count=0
+    local object_has_id=false object_has_name=false object_has_enabled=false
+    local previous_closed=false after_comma=false
+    local -A seen_ids=()
+
+    if ! repo_json=$(run_dnf repo list --json </dev/null 2>/dev/null); then
+        return 1
+    fi
+
+    selected=
+    while IFS= read -r line || [[ -n $line ]]; do
+        trimmed=${line#"${line%%[![:space:]]*}"}
+        trimmed=${trimmed%"${trimmed##*[![:space:]]}"}
+        [[ -z $trimmed ]] && continue
+        [[ $array_ended == true ]] && return 1
+
+        if [[ $trimmed == '[]' ]]; then
+            [[ $array_started == false && $object_count -eq 0 ]] || return 1
+            array_started=true
+            array_ended=true
+            continue
+        fi
+
+        case $trimmed in
+            '[')
+                [[ $array_started == false && $object_count -eq 0 ]] || return 1
+                array_started=true
+                ;;
+            ']')
+                [[ $array_started == true && $in_object == false ]] || return 1
+                if ((object_count > 0)) && [[ $previous_closed != true || $after_comma == true ]]; then
+                    return 1
+                fi
+                array_ended=true
+                ;;
+            '{')
+                [[ $array_started == true && $in_object == false ]] || return 1
+                if ((object_count > 0)) && [[ $after_comma != true ]]; then
+                    return 1
+                fi
+                in_object=true
+                object_count=$((object_count + 1))
+                object_field_count=0
+                object_has_id=false
+                object_has_name=false
+                object_has_enabled=false
+                object_id=
+                object_enabled=
+                previous_closed=false
+                after_comma=false
+                ;;
+            '},'|'}')
+                [[ $in_object == true && $object_has_id == true && $object_has_name == true && $object_has_enabled == true ]] || return 1
+                [[ $object_enabled == true ]] || return 1
+                [[ -z ${seen_ids[$object_id]+present} ]] || return 1
+                seen_ids[$object_id]=1
+                if [[ $object_id == fedora || $object_id == updates ]]; then
+                    if [[ -n $selected ]]; then
+                        selected+=,
+                    fi
+                    selected+=$object_id
+                fi
+                in_object=false
+                if [[ $trimmed == '},' ]]; then
+                    after_comma=true
+                    previous_closed=false
+                else
+                    after_comma=false
+                    previous_closed=true
+                fi
+                ;;
+            *)
+                [[ $in_object == true ]] || return 1
+                if [[ $trimmed =~ ^\"id\"[[:space:]]*:[[:space:]]*\"([A-Za-z0-9._+-]+)\"[,]?$ ]]; then
+                    [[ $object_has_id == false ]] || return 1
+                    object_has_id=true
+                    object_id=${BASH_REMATCH[1]}
+                elif [[ $trimmed =~ ^\"name\"[[:space:]]*:[[:space:]]*\"[^\"\\]*\"[,]?$ ]]; then
+                    [[ $object_has_name == false ]] || return 1
+                    object_has_name=true
+                elif [[ $trimmed =~ ^\"is_enabled\"[[:space:]]*:[[:space:]]*(true|false)[,]?$ ]]; then
+                    [[ $object_has_enabled == false ]] || return 1
+                    object_has_enabled=true
+                    object_enabled=${BASH_REMATCH[1]}
+                else
+                    return 1
+                fi
+                object_field_count=$((object_field_count + 1))
+                if ((object_field_count < 3)); then
+                    [[ $trimmed == *, ]] || return 1
+                else
+                    [[ $trimmed != *, ]] || return 1
+                fi
+                ;;
+        esac
+    done <<<"$repo_json"
+
+    [[ $array_started == true && $array_ended == true && $in_object == false && -n $selected ]] || return 1
+    printf '%s' "$selected"
+}
+
+if ! enabled_fedora_repos=$(enabled_fedora_repo_ids); then
+    printf 'sava: enabled official Fedora repositories could not be validated; Python bootstrap stopped.\n' >&2
+    exit 1
+fi
+
 # Restrict bootstrap to Fedora's official `fedora` and `updates` repo IDs for
-# this transaction only; this does not change repository configuration. No
-# option overrides gpgcheck or imports keys, so each repo's existing signature
-# policy remains authoritative. DNF stdout/stderr may contain host-specific
-# details, so expose only a generic result. Never let sudo prompt here.
+# this transaction only, after validating they are already enabled. This does
+# not change repository configuration. No option overrides gpgcheck or imports
+# keys, so each repo's existing signature policy remains authoritative. DNF
+# stdout/stderr may contain host-specific details, so expose only a generic
+# result. Never let sudo prompt here.
 if ((EUID == 0)); then
-    if ! "$dnf_command" --repo=fedora,updates install --assumeyes python3 </dev/null >/dev/null 2>&1; then
+    if ! run_dnf "--repo=$enabled_fedora_repos" install --assumeyes python3 </dev/null >/dev/null 2>&1; then
         printf 'sava: automatic installation of the required Python runtime failed.\n' >&2
         exit 1
     fi
-elif sudo_command=$(type -P sudo 2>/dev/null); then
-    if ! "$sudo_command" -n -- "$dnf_command" --repo=fedora,updates install --assumeyes python3 </dev/null >/dev/null 2>&1; then
+else
+    if ! run_dnf "--repo=$enabled_fedora_repos" install --assumeyes python3 </dev/null >/dev/null 2>&1; then
         printf 'sava: automatic installation of the required Python runtime failed without prompting.\n' >&2
         exit 1
     fi
-else
-    printf 'sava: Python 3.11+ is missing and non-interactive administrative access is unavailable.\n' >&2
-    exit 1
 fi
 
 if ! has_python311; then
