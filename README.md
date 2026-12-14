@@ -75,6 +75,22 @@ reste le risque pertinent pour les signaux de terminaison. Fedora 44 et 45 fourn
 utilitaire standard par coreutils ([GNU `timeout`](https://www.gnu.org/software/coreutils/manual/html_node/timeout-invocation.html),
 [paquets Fedora coreutils](https://packages.fedoraproject.org/pkgs/coreutils/coreutils-single/)).
 
+Les processus Python lancés directement par Sava utilisent un démarrage isolé.
+`install.sh` vérifie la version avec `python3 -I -S -c`; `export.sh` et
+`import.sh` lancent l’orchestrateur avec `python3 -I -S -B`. `-I` ignore les
+variables `PYTHON*`, le chemin du script et le site utilisateur; `-S` empêche
+l’initialisation automatique de `site` et des hooks `sitecustomize` et
+`usercustomize`. `-B` évite l’écriture de bytecode, puisque le réglage
+`PYTHONDONTWRITEBYTECODE` est lui-même ignoré par `-I`. Ces options ne
+suppriment pas les autres variables du processus : les adresses de session
+`DISPLAY`, `WAYLAND_DISPLAY` et `DBUS_SESSION_BUS_ADDRESS` restent transmises.
+Comme `-I` retire le répertoire du script de `sys.path`, l’orchestrateur ajoute
+explicitement le chemin du projet pour importer les modules portables de Sava.
+Cette politique concerne les interpréteurs démarrés par Sava, pas ceux lancés
+par les gestionnaires de paquets pour leurs propres tâches. Références :
+[options d’interpréteur Python 3.11](https://docs.python.org/3.11/using/cmdline.html)
+et [module `site` Python 3.11](https://docs.python.org/3.11/library/site.html).
+
 `--dry-run` reste sans effet de bord : si Python manque, il échoue sans lancer
 DNF. Un Python présent mais plus ancien que 3.11 n’est pas remplacé ni mis à
 niveau automatiquement. Git et les outils de chaque écosystème restent
