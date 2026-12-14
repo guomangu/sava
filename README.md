@@ -124,16 +124,21 @@ message générique; aucun module, backup ou rapport n’est lancé.
 
 Chaque réponse du service officiel d’extensions GNOME (compatibilité puis
 archive, si nécessaire) dispose d’un budget total de 60 secondes pour
-l’ouverture et la lecture. Le corps est lu par fragments avec le temps restant
-recalculé; les contrôles HTTPS, d’hôte et de redirection, les plafonds de taille
-et la fermeture de la réponse sont conservés. Une erreur ou une échéance
-dépassée reste générique : l’extension rend GNOME `PARTIAL` et les autres
-modules continuent. Ce budget n’est pas une borne absolue du système :
-`urllib`/socket appliquent aussi des délais par opération, tandis que le DNS,
-le traitement interne des en-têtes ou du cadrage chunked (ligne de taille et
-trailers), ou une E/S noyau non interruptible peuvent retarder le prochain
-contrôle Python. Si une telle opération revient après l’échéance, Sava rejette
-alors la réponse sans exposer son contenu.
+l’ouverture et la lecture. L’opener HTTPS officiel recalcule le temps restant
+avant chaque lecture socket, y compris les lignes d’état et en-têtes, le corps
+et le cadrage chunked. CPython peut effectuer plusieurs lectures internes pour
+une ligne de taille ou les trailers d’un chunk; elles partagent toutes le même
+budget au lieu d’en redémarrer un. Les contrôles HTTPS, d’hôte et de
+redirection, les plafonds de taille et la fermeture de la réponse sont
+conservés. Une erreur ou une échéance dépassée reste générique : l’extension
+rend GNOME `PARTIAL` et les autres modules continuent.
+
+Il s’agit d’une échéance surveillée pour les lectures socket, pas d’une borne
+absolue de durée du processus. La résolution DNS, la connexion, la négociation
+TLS ou une E/S noyau non interruptible peuvent retarder le retour au code
+Python; une latence d’ordonnancement peut aussi repousser l’observation après
+l’échéance. Dès que le contrôle revient et constate une réponse expirée, Sava
+la rejette sans exposer son contenu.
 
 L’entrée bas niveau `scripts/lib/dotfiles_engine.py --apply FILE` applique la
 même politique au JSON de dotfiles : 16 Mio maximum, 128 niveaux (racine
