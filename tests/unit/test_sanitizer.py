@@ -194,6 +194,29 @@ class SanitizerTests(unittest.TestCase):
         )
         self.assertLess(rendered.index('"a"'), rendered.index('"z"'))
 
+    def test_canonical_json_sorts_dotfiles_without_hiding_duplicate_paths(self) -> None:
+        duplicate = {
+            "path": ".config/topgrade.toml",
+            "content": "[misc]\nassume_yes = true\n",
+        }
+        manifest = {
+            "schema_version": 1,
+            "source": {"os_family": "Fedora", "fedora_release": "45", "arch": "x86_64"},
+            "modules": {},
+            "dotfiles": [
+                {"path": ".gitconfig", "content": "[core]\neditor = vim\n"},
+                duplicate,
+                dict(duplicate),
+            ],
+        }
+
+        canonical = json.loads(canonical_json(manifest))
+        paths = [entry["path"] for entry in canonical["dotfiles"]]
+
+        self.assertEqual(paths, [".config/topgrade.toml", ".config/topgrade.toml", ".gitconfig"])
+        findings = audit_manifest(canonical, rules=self.rules)
+        self.assertIn("duplicate_dotfile_path", {finding.rule for finding in findings})
+
     def test_manifest_dotfiles_fail_closed_when_allowlist_is_missing_or_empty(self) -> None:
         manifest = {
             "schema_version": 1,
