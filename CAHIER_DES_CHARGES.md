@@ -4,7 +4,7 @@
 
 Sava est un dossier autonome à copier ou synchroniser entre ordinateurs Fedora. Il exporte la configuration système et utilisateur utile sous la forme d’un fichier déclaratif portable, puis réapplique ce même fichier sur une autre machine. Le dossier contient les scripts, les règles de collecte et d’assainissement, les tests et la documentation nécessaires; l’exécution ne dépend pas du dépôt portable qui a servi à son développement.
 
-L’artefact de transfert est un seul fichier JSON, `sava-manifest.json`, avec un schéma versionné et des données triées de façon déterministe. Il décrit les logiciels et réglages exportables et contient les textes de configuration autorisés. Il ne contient pas les scripts du projet ni de copies de données personnelles.
+L’artefact de transfert est un seul fichier JSON, `sava-manifest.json`, avec un schéma versionné et une représentation déterministe. Le sérialiseur trie récursivement les propriétés des objets, mais préserve l’ordre et les répétitions des éléments de tableau : dans certains formats de configuration, notamment les raccourcis clavier VS Code, l’ordre change le résultat. Les collecteurs trient et dédoublonnent à la source les véritables collections sans ordre (paquets, identifiants et extensions, par exemple); les entrées `dotfiles` du manifeste sont triées par chemin cible. Ces règles permettent des octets reproductibles sans réordonner les tableaux de configuration. Elles suivent le principe de [RFC 8785 § 3.2.3](https://www.rfc-editor.org/rfc/rfc8785#section-3.2.3), qui conserve l’ordre des éléments de tableau; Sava ne prétend pas implémenter l’intégralité de ce format de canonicalisation. Le manifeste décrit les logiciels et réglages exportables et contient les textes de configuration autorisés. Il ne contient pas les scripts du projet ni de copies de données personnelles.
 
 ## Entrées de commande
 
@@ -31,7 +31,7 @@ Les choix de conception doivent suivre la recherche documentée dans `docs/BONNE
 
 ## Validation
 
-- L’export sur une source inchangée est déterministe et ne lit pas les chemins interdits.
+- L’export sur une source inchangée est déterministe, préserve l’ordre des tableaux de configuration et ne lit pas les chemins interdits.
 - Les tests prouvent la détection et le blocage des secrets, l’abstraction des chemins, l’écriture atomique, le backup avant import, le rendu des jetons, la tolérance aux éléments indisponibles et la pureté du dry-run.
 - L’import sur une cible de test n’écrase aucune configuration sans backup.
 - La suite E2E vise Fedora 44 source vers Fedora 45 cible lorsque Podman est disponible; l’absence de Podman est indiquée clairement et ne fait pas passer le test pour exécuté.
