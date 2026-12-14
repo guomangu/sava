@@ -500,6 +500,28 @@ class DnfModuleTests(unittest.TestCase):
         self.assertIn(["dnf5", "repo", "list", "--enabled"], commands)
         self.assertFalse(any("--available" in call or "install" in call for call in commands))
 
+    def test_collection_rejects_mixed_section_and_unknown_repository_text(self) -> None:
+        unexpected_text = "Unexpected-DNF-format changed output"
+        runner = self.Runner(
+            repo_ids=[],
+            repo_json_output="[]",
+            repo_text_output=f"[rpmfusion-free]\n{unexpected_text}\n",
+        )
+
+        payload, code, detail = dnf.collect(
+            {"dnf_command": "dnf5", "source_fedora_version": "45", "run_command": runner}
+        )
+
+        self.assertEqual(code, 20, detail)
+        self.assertIn("unavailable", detail)
+        self.assertNotIn(unexpected_text, detail)
+        self.assertEqual(payload["packages"], ["vim-enhanced"])
+        self.assertEqual(payload["third_party_repository_ids"], [])
+        commands = [call for call, _kwargs in runner.calls]
+        self.assertIn(["dnf5", "repo", "list", "--enabled", "--json"], commands)
+        self.assertIn(["dnf5", "repo", "list", "--enabled"], commands)
+        self.assertFalse(any("--available" in call or "install" in call for call in commands))
+
     def test_collection_bytes_are_reproducible_across_set_inventory_order(self) -> None:
         observations = [
             (
