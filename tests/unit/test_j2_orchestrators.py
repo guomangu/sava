@@ -617,6 +617,141 @@ class OrchestratorPipelineTests(unittest.TestCase):
             self.assertEqual(loaded["modules"]["node"]["npm"], [])
             self.assertIn("node", order)
 
+    def test_import_accepts_manifest_at_maximum_nesting_depth(self) -> None:
+        calls: list[str] = []
+
+        class Node:
+            @staticmethod
+            def apply(_payload: object, _context: object) -> tuple[int, str]:
+                calls.append("apply")
+                return 0, "safe fixture"
+
+        depth_limit = orchestrator.MAX_MANIFEST_NESTING_DEPTH
+        nested: object = "safe fixture"
+        # The outer manifest, modules mapping, and node payload mapping each
+        # occupy one container level; these lists bring the value to the limit.
+        for _ in range(depth_limit - 3):
+            nested = [nested]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = self._project(temp_dir)
+            home = Path(temp_dir) / "target-home"
+            home.mkdir()
+            manifest = project / "sava-manifest.json"
+            manifest.write_text(
+                canonical_json(_manifest(modules={"node": {"npm": [], "annotation": nested}})),
+                encoding="utf-8",
+            )
+            report = project / "RESTORE_REPORT.md"
+            with patch("sys.stderr", io.StringIO()):
+                status = orchestrator.run_import(
+                    project_root=project,
+                    manifest_path=manifest,
+                    report_path=report,
+                    home=home,
+                    dry_run=True,
+                    only=["node"],
+                    module_registry={"node": Node},
+                    target_fedora_version="45",
+                    target_username="target-user",
+                    target_hostname="target-host",
+                )
+
+            self.assertEqual(status, 0)
+            self.assertEqual(calls, ["apply"])
+            self.assertFalse(report.exists())
+            self.assertEqual(list(home.iterdir()), [])
+
+    def test_import_rejects_manifest_over_nesting_limit_before_apply_or_backup(self) -> None:
+        calls: list[str] = []
+
+        class Node:
+            @staticmethod
+            def apply(_payload: object, _context: object) -> tuple[int, str]:
+                calls.append("apply")
+                return 0, "unexpected"
+
+        marker = "sava-private-depth-marker"
+        nested: object = marker
+        for _ in range(orchestrator.MAX_MANIFEST_NESTING_DEPTH - 2):
+            nested = [nested]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = self._project(temp_dir)
+            home = Path(temp_dir) / "target-home"
+            home.mkdir()
+            manifest = project / "sava-manifest.json"
+            manifest.write_text(
+                canonical_json(_manifest(modules={"node": {"npm": [], "annotation": nested}})),
+                encoding="utf-8",
+            )
+            report = project / "RESTORE_REPORT.md"
+            stderr = io.StringIO()
+            with patch("sys.stderr", stderr):
+                status = orchestrator.run_import(
+                    project_root=project,
+                    manifest_path=manifest,
+                    report_path=report,
+                    home=home,
+                    only=["node"],
+                    module_registry={"node": Node},
+                    target_fedora_version="45",
+                    target_username="target-user",
+                    target_hostname="target-host",
+                )
+
+            self.assertEqual(status, 1)
+            self.assertEqual(calls, [])
+            self.assertIn("manifest exceeds the safe nesting limit", stderr.getvalue())
+            self.assertNotIn(marker, stderr.getvalue())
+            self.assertFalse(report.exists())
+            self.assertEqual(list(home.iterdir()), [])
+
+    def test_import_normalizes_parser_recursion_error_before_any_write(self) -> None:
+        calls: list[str] = []
+
+        class Node:
+            @staticmethod
+            def apply(_payload: object, _context: object) -> tuple[int, str]:
+                calls.append("apply")
+                return 0, "unexpected"
+
+        marker = "sava-private-parser-marker"
+        nested = b"[" * 2000 + json.dumps(marker).encode("utf-8") + b"]" * 2000
+        raw = (
+            b'{"schema_version":1,"source":{"os_family":"Fedora",'
+            b'"fedora_release":"44","arch":"x86_64"},"modules":{"node":{"annotation":'
+            + nested
+            + b'}},"dotfiles":[]}'
+        )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = self._project(temp_dir)
+            home = Path(temp_dir) / "target-home"
+            home.mkdir()
+            manifest = project / "sava-manifest.json"
+            manifest.write_bytes(raw)
+            report = project / "RESTORE_REPORT.md"
+            stderr = io.StringIO()
+            with patch("sys.stderr", stderr):
+                status = orchestrator.run_import(
+                    project_root=project,
+                    manifest_path=manifest,
+                    report_path=report,
+                    home=home,
+                    module_registry={"node": Node},
+                    target_fedora_version="45",
+                    target_username="target-user",
+                    target_hostname="target-host",
+                )
+
+            self.assertEqual(status, 1)
+            self.assertEqual(calls, [])
+            self.assertIn("manifest exceeds the safe nesting limit", stderr.getvalue())
+            self.assertNotIn(marker, stderr.getvalue())
+            self.assertFalse(report.exists())
+            self.assertEqual(list(home.iterdir()), [])
+
 
 if __name__ == "__main__":
     unittest.main()
