@@ -38,7 +38,17 @@ Python manque même si le processus s’exécute sous root : aucun DNF ni `sudo`
 n’est lancé et l’opération échoue avec un diagnostic générique. `--dry-run` ne
 lance pas DNF : s’il manque Python, il échoue sans rien installer. Un Python présent
 mais inférieur à 3.11 est refusé sans mise à niveau automatique. `install.sh`
-demande d’abord à DNF5 `repo list --json --enabled fedora updates` et valide
+utilise `/usr/bin/timeout` de GNU coreutils avec une limite de 600 secondes par
+invocation DNF : jusqu’à 10 minutes pour demander et valider la liste des dépôts,
+puis jusqu’à 10 minutes pour l’installation. `timeout` envoie SIGTERM à
+l’échéance et SIGKILL 30 secondes plus tard si la commande tourne encore. Si les
+deux appels atteignent leur échéance, le délai nominal total est 21 minutes.
+Un processus bloqué dans un état noyau non interruptible (`D`) peut survivre à
+ces signaux et dépasser ce délai. L’utilitaire est fourni par coreutils sur
+Fedora 44 et 45; s’il manque ou si l’échéance est dépassée, l’échec est
+générique. Arrêter une commande DNF à son échéance ne garantit pas le rollback
+du système.
+`install.sh` demande d’abord à DNF5 `repo list --json --enabled fedora updates` et valide
 une liste JSON des dépôts activés. La transaction reçoit dans `--repo` seulement
 le sous-ensemble exact présent parmi `fedora` et `updates`; liste JSON invalide
 ou absence de dépôt officiel correspond à un échec fermé. Aucun autre ID de
@@ -55,7 +65,9 @@ aux questions sans interaction.
 [commande d’installation DNF5](https://dnf5.readthedocs.io/en/latest/commands/install.8.html),
 [commande DNF5 repo et sortie JSON](https://dnf5.readthedocs.io/en/stable/commands/repo.8.html),
 [option DNF5 `--repo`](https://dnf5.readthedocs.io/en/stable/dnf5.8.html),
-[configuration DNF5](https://dnf5.readthedocs.io/en/stable/dnf5.conf.5.html).
+[configuration DNF5](https://dnf5.readthedocs.io/en/stable/dnf5.conf.5.html),
+[GNU coreutils `timeout`](https://www.gnu.org/software/coreutils/manual/html_node/timeout-invocation.html),
+[paquets coreutils Fedora](https://packages.fedoraproject.org/pkgs/coreutils/coreutils-single/).
 
 ## Limites par famille
 
