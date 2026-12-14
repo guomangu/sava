@@ -224,14 +224,20 @@ décrites plus haut. Ces limites suivent les recommandations de la
 et les limites de taille/profondeur permises par [RFC 8259 §9](https://www.rfc-editor.org/rfc/rfc8259#section-9).
 
 Quelques inventaires ont aussi un plafond de nombre d’éléments : 512 outils
-déclarés dans `.tool-versions`, 256 entrées par répertoire `GOPATH/bin` (512
-candidats Go au total) et 64 toolchains Rust détaillées. Si des éléments
-éligibles sont omis à cause d’un plafond, le module est `PARTIAL` et l’export
-retourne le code `20`; l’inventaire au seuil exact reste `OK`. Lorsqu’il faut
-tronquer des toolchains Rust, Sava conserve toujours la toolchain par défaut
-parmi les 64 entrées pour que le manifeste reste importable. Les plafonds
-voisins des IDs IDE, des spécifications RubyGems et des unités/polices système
-signalent également `PARTIAL` en cas de troncature. Voir
+déclarés dans `.tool-versions`, 256 candidats Go par répertoire `GOPATH/bin`
+(512 au total), 4 096 spécifications RubyGems et 64 toolchains Rust détaillées.
+Les scans Go et RubyGems ont en plus un plafond brut de 4 096 entrées par
+répertoire : la 4 097e sert uniquement à détecter le dépassement; Sava ferme
+alors l’itérateur et omet tout le répertoire, sans en garder un sous-ensemble,
+avec un état `PARTIAL`. Sous le plafond, le tri déterministe existant est
+conservé. Ces limites bornent les entrées examinées, pas la durée d’une
+opération du système de fichiers. Si des éléments éligibles sont omis à cause
+d’un plafond, le module est `PARTIAL` et l’export retourne le code `20`;
+atteindre exactement un plafond reste `OK` si aucun autre plafond n’entraîne
+d’omission. Lorsqu’il faut tronquer des toolchains
+Rust, Sava conserve toujours la toolchain par défaut parmi les 64 entrées pour
+que le manifeste reste importable. Les plafonds des IDs IDE et des unités/
+polices système signalent également `PARTIAL` en cas de troncature. Voir
 [Limites des modules](docs/MODULE_LIMITATIONS.md).
 
 Pour mise et asdf, le manifeste conserve aussi les demandes de version simples
