@@ -15,7 +15,6 @@ import shutil
 import socket
 import stat
 import tempfile
-import tomllib
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping, Sequence
@@ -27,8 +26,10 @@ try:
         load_rules,
         sanitize_text,
     )
+    from .policy_config import PolicyConfigError, PolicyConfigMissing, load_sync_config
 except ImportError:  # Running the file directly from scripts/lib.
     from sanitizer import SanitizationError, audit_value, load_rules, sanitize_text
+    from policy_config import PolicyConfigError, PolicyConfigMissing, load_sync_config
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -88,10 +89,10 @@ class DotfileEngineError(ValueError):
 def _read_toml(path: str | os.PathLike[str] | None, default: Path) -> dict[str, Any]:
     candidate = Path(path) if path is not None else default
     try:
-        return tomllib.loads(candidate.read_text(encoding="utf-8"))
-    except FileNotFoundError:
+        return load_sync_config(candidate)
+    except PolicyConfigMissing:
         return {}
-    except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
+    except PolicyConfigError as exc:
         raise DotfileEngineError("Sava configuration could not be loaded") from exc
 
 
