@@ -47,6 +47,16 @@ if [[ $no_sudo == true ]]; then
     exit 1
 fi
 
+# Fedora provides GNU coreutils' timeout. Bound each DNF invocation to ten
+# minutes, then allow up to thirty seconds for SIGKILL after SIGTERM. This is a
+# wall-clock bound even when DNF is waiting outside its network timeout (for
+# example, on an RPM database lock); an interrupted package transaction does
+# not guarantee a system-level rollback.
+if [[ ! -x /usr/bin/timeout ]]; then
+    printf 'sava: required timeout utility is unavailable; Python bootstrap stopped.\n' >&2
+    exit 1
+fi
+
 # Resolve only the standard Fedora system paths. In particular, do not elevate
 # or execute a package-manager shim found earlier in a caller-controlled PATH.
 if [[ -x /usr/bin/dnf5 ]]; then
@@ -71,9 +81,9 @@ fi
 
 run_dnf() {
     if ((EUID == 0)); then
-        "$dnf_command" "$@"
+        /usr/bin/timeout --signal=TERM --kill-after=30s 600s "$dnf_command" "$@"
     else
-        "$sudo_command" -n -- "$dnf_command" "$@"
+        "$sudo_command" -n -- /usr/bin/timeout --signal=TERM --kill-after=30s 600s "$dnf_command" "$@"
     fi
 }
 
