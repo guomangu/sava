@@ -92,6 +92,19 @@ nouveau. L’import continue les modules indépendants et écrit
 `RESTORE_REPORT.md`, même si un module est `FAILED`. Un mode `--dry-run`
 n’écrit jamais ce rapport.
 
+Chaque commande lancée par Sava a une limite de capture combinée de 2 Mio pour
+`stdout` et `stderr`. Le runner surveille ces flux pendant l’exécution; si leur
+total dépasse la limite, il arrête et récolte la commande, renvoie le code
+interne `125` et supprime les deux sorties. Aucun extrait brut n’est ajouté au
+rapport. Le module concerné peut alors être signalé `PARTIAL` et les modules
+indépendants continuent; le code global est généralement `20`.
+
+Les modules appliquaient déjà leurs propres contrôles de taille après la fin
+des commandes, souvent entre 1 et 2 Mio. La borne du runner protège la mémoire
+pendant l’exécution et s’applique au total des deux flux : une commande peut
+donc être interrompue lorsque `stdout` et `stderr` dépassent ensemble 2 Mio,
+même si aucun flux ne dépasse seul son ancien contrôle.
+
 Un mode `--dry-run` ne publie pas de manifeste et n’écrit pas de rapport, même
 si son code est `20`. Pour traiter explicitement un export partiel dans un
 script shell, capturez le code avant de l’interpréter :
