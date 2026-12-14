@@ -479,9 +479,16 @@ son namespace rootless avec `podman unshare`. Si ce précontrôle échoue, le te
 est signalé `E2E SKIPPED` avec le code `77`. Une erreur survenant après ce
 précontrôle reste un échec E2E et ne devient pas un skip.
 
-Le parcours vérifie l’exécution dans ces conteneurs, pas la disponibilité de
-tous les outils facultatifs sur un poste. Un outil absent peut être `SKIPPED`;
-les opérations DNF ou système peuvent être `PARTIAL` ou ignorées si DNF, les
-dépôts vérifiés ou les privilèges requis ne sont pas disponibles. Sava ne
-demande jamais de mot de passe ni d’élévation interactive; les opérations
-privilégiées restent limitées à `sudo -n`.
+Le manifeste F44 comprend `jq`, installé comme paquet témoin dans le conteneur
+source. Sur F45, le runner vérifie que `jq` est absent puis importe le module
+`dnf` en root dans le conteneur cible (sans privilège sur l’hôte) et confirme
+que `jq` est installé. Un résultat `PARTIAL`/20 reste accepté seulement si ce
+paquet témoin est présent; d’autres paquets nommés dans le manifeste F44
+peuvent ne pas être disponibles sur F45. Le runner importe ensuite séparément
+les réglages utilisateur de `dotfiles_and_shell` et `ide_and_editors` sous
+`bob`, avec vérifications du backup et de l’idempotence. Le parcours n’applique
+pas tous les modules ou écosystèmes Sava. Un outil facultatif absent peut être
+`SKIPPED`; les opérations DNF peuvent être `PARTIAL` si les dépôts vérifiés ou
+certains paquets ne sont pas disponibles. Sava ne demande jamais de mot de
+passe ni d’élévation interactive; les opérations privilégiées sur l’hôte
+restent limitées à `sudo -n`.
