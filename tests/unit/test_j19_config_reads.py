@@ -41,7 +41,7 @@ class BoundedPolicyConfigReadTests(unittest.TestCase):
             path = Path(temp_dir) / "policy.toml"
             path.write_bytes(_padded_toml(b"value = 7\n", 33))
 
-            with patch("scripts.lib.policy_config.tomllib.loads") as parse_toml:
+            with patch("scripts.lib.policy_config.parse_toml_bytes") as parse_toml:
                 with self.assertRaises(PolicyConfigError) as raised:
                     load_policy_toml(path, max_bytes=32)
 
@@ -77,7 +77,7 @@ class BoundedPolicyConfigReadTests(unittest.TestCase):
             except (OSError, NotImplementedError):
                 self.skipTest("directory symlinks are unavailable")
 
-            with patch("scripts.lib.policy_config.tomllib.loads") as parse_toml:
+            with patch("scripts.lib.policy_config.parse_toml_bytes") as parse_toml:
                 with self.assertRaises(PolicyConfigError):
                     load_sync_config(linked_parent / "sync.toml")
 
