@@ -448,11 +448,11 @@ def _save_private_backup(context: Mapping[str, Any], contents: str) -> bool:
         )
         file_fd = os.open(filename, flags, 0o600, dir_fd=target_dir_fd)
         created = True
-        os.fchmod(file_fd, 0o600)
         metadata = os.fstat(file_fd)
         created_identity = (metadata.st_dev, metadata.st_ino)
         if not stat.S_ISREG(metadata.st_mode):
             raise OSError("backup target is not a regular file")
+        os.fchmod(file_fd, 0o600)
 
         offset = 0
         while offset < len(encoded):
