@@ -956,7 +956,27 @@ def run_export(
         return 1
 
 
-def _report_text(records: Sequence[ModuleRecord], *, source_release: str, target_release: str | None, unavailable: Sequence[str] = ()) -> str:
+def _gnome_report_rows(context: Mapping[str, Any]) -> list[str]:
+    diagnostics = context.get("gnome_diagnostics")
+    rows = []
+    if not isinstance(diagnostics, (list, tuple)):
+        return rows
+    for entry in diagnostics:
+        if not isinstance(entry, (tuple, list)) or len(entry) != 2:
+            continue
+        index, reason = entry
+        if type(index) is not int or not 1 <= index <= 10000 or not isinstance(reason, str):
+            continue
+        safe = _record_result("gnome", 20, reason, {}, context).detail
+        if safe:
+            rows.append(f"- Extension {index} — {safe}")
+    return rows
+
+
+def _report_text(
+    records: Sequence[ModuleRecord], *, source_release: str, target_release: str | None,
+    unavailable: Sequence[str] = (), gnome_rows: Sequence[str] = (),
+) -> str:
     lines = [
         "# Rapport de restauration Sava",
         "",
@@ -969,6 +989,8 @@ def _report_text(records: Sequence[ModuleRecord], *, source_release: str, target
     for record in records:
         detail = record.detail.replace("|", "\\|") if record.detail else "—"
         lines.append(f"| {record.name} | {record.status} | {record.item_count} | {detail} |")
+    if gnome_rows:
+        lines.extend(["", "## Extensions GNOME (ordre du manifeste)", "", *gnome_rows])
     if unavailable:
         lines.extend(["", "## Paquets absents des dépôts Fedora vérifiés", ""])
         lines.extend(f"- `{package}`" for package in unavailable)
@@ -1271,7 +1293,7 @@ def run_import(
                 and _record_result("dnf", 20, package, {}, context).detail == package
             ]
             report = _report_text(records, source_release=source_release, target_release=target_release,
-                                  unavailable=unavailable)
+                                  unavailable=unavailable, gnome_rows=_gnome_report_rows(context))
             _atomic_write_report(Path(context["report_path"]), report)
         return 1 if overall_failure else (20 if overall_partial else 0)
     except SecurityAbort as exc:
