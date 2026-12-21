@@ -1,5 +1,7 @@
 """Read-only session checks and one public archive probe. Never run extension code."""
+import errno
 import sys
+import urllib.error
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -30,6 +32,17 @@ def inventory(run):
     print("Extensions utilisateur :", state)
 
 
+def network_detail(error):
+    cause = error.__cause__ or error
+    if isinstance(cause, urllib.error.HTTPError):
+        return f"HTTP {cause.code}"
+    if isinstance(cause, urllib.error.URLError):
+        cause = cause.reason
+    if isinstance(cause, OSError):
+        return errno.errorcode.get(cause.errno, type(cause).__name__)
+    return type(cause).__name__
+
+
 def main():
     run = make_command_runner(home=Path.home(), no_sudo=True)
     version = gnome._shell_version({"run_command": run})
@@ -43,20 +56,22 @@ def main():
     uuid = "dash-to-dock@micxgx.gmail.com"
     print("Test public Dash to Dock, sans installation")
     stage = "métadonnées"
+
+    def fallback(error):
+        print("Transport Python indisponible", stage, network_detail(error), "— essai avec curl")
+
     try:
         url = f"{ego._API_ROOT}/extension-info/?uuid=dash-to-dock%40micxgx.gmail.com&shell_version={version}"
-        info = ego._parse_json_bounded(ego._open_bounded(url, opener=None, max_bytes=ego._MAX_JSON_BYTES))
+        info = ego._parse_json_bounded(ego._open_bounded(url, opener=None, on_fallback=fallback, max_bytes=ego._MAX_JSON_BYTES))
         stage = "compatibilité"
         url = ego._extension_download_url(info, uuid, version)
         stage = "téléchargement"
-        data = ego._open_bounded(url, opener=None, max_bytes=ego._MAX_ZIP_BYTES)
+        data = ego._open_bounded(url, opener=None, on_fallback=fallback, max_bytes=ego._MAX_ZIP_BYTES)
         stage = "validation ZIP"
         ego._validate_zip(data, uuid, version)
     except (ValueError, OSError) as exc:
-        cause = exc.__cause__ or exc
         reason = ego._download_failure(exc, "Réponse officielle refusée")
-        code = getattr(cause, "code", None)
-        print("Échec", stage, reason, f"HTTP {code}" if isinstance(code, int) else "")
+        print("Échec", stage, reason, network_detail(exc))
         return 20
     print("Archive témoin compatible, téléchargée et validée en mémoire.")
     return 0
