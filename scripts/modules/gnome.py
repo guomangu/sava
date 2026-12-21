@@ -512,6 +512,38 @@ def _shell_version(context: Mapping[str, Any]) -> str | None:
     return match.group("version") if match else None
 
 
+def _queue_extension_states(context: Mapping[str, Any], pending: dict[str, bool]) -> bool:
+    """Schedule freshly installed extensions that Shell discovers at next login."""
+    plans = []
+    for key, enabled in (("disabled-extensions", False), ("enabled-extensions", True)):
+        get = ["gsettings", "get", "org.gnome.shell", key]
+        result = _run(context, get)
+        raw = result.stdout.strip()
+        # Parse only the simple GVariant string array emitted for extension IDs.
+        # Refuse unfamiliar syntax rather than dropping unrelated local IDs.
+        if result.returncode or len(raw) > 65536:
+            return False
+        array = raw.removeprefix("@as ")
+        if not array.startswith("[") or not array.endswith("]"):
+            return False
+        values = [] if array == "[]" else [part.strip() for part in array[1:-1].split(",")]
+        if any(not re.fullmatch(r"'[A-Za-z0-9@_.+-]+'", part) for part in values):
+            return False
+        current = [part[1:-1] for part in values]
+        desired = [item for item in current if pending.get(item, enabled) == enabled]
+        desired.extend(item for item, state in pending.items() if state == enabled and item not in current)
+        if current != desired:
+            plans.append((get, raw, repr(desired)))
+
+    for get, raw, value in plans:
+        check = _run(context, get)
+        if check.returncode or check.stdout.strip() != raw:
+            return False
+        if _run(context, ["gsettings", "set", *get[2:], value]).returncode:
+            return False
+    return True
+
+
 def apply(payload: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, str]:
     """Apply allowlisted GNOME settings/extensions after private backup."""
     if not isinstance(payload, Mapping):
@@ -519,7 +551,9 @@ def apply(payload: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, 
     if set(payload) - {"dconf", "extensions"}:
         return 1, "unknown GNOME manifest fields"
     if not _has_gui(context):
-        return 10, "no active GNOME session"
+        if context.get("no_gui") or not (payload.get("extensions") or payload.get("dconf")):
+            return 10, "no active GNOME session"
+        return 20, "Session GNOME absente. Relancer ./import.sh --only gnome dans une session GNOME."
     try:
         dconf_pairs = _parse_dconf_payload(payload.get("dconf", ""), context)
     except (ValueError, UnicodeError):
@@ -566,23 +600,55 @@ def apply(payload: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, 
             else:
                 applied_keys += 1
 
-    version = _shell_version(context) if extensions else None
-    if extensions and (not backup_ok or version is None or install_extension is None):
-        partial = True
-    elif backup_ok and version is not None and install_extension is not None:
-        runner = context.get("run_command")
-        opener = context.get("extension_opener")
-        for uuid, enabled in extensions:
-            code, _detail = install_extension(
-                uuid,
-                version,
-                enabled=enabled,
-                command_runner=runner,
-                opener=opener,
-            )
-            if code != 0:
-                partial = True
+    summary = f"{applied_keys}/{len(dconf_pairs)} clés dconf appliquées"
+    if not backup_ok:
+        return 20, "GNOME restore incomplete. Sauvegarde dconf impossible, aucune modification."
+    if not extensions:
+        return (20 if partial else 0), summary + (f", {invalid_extensions} extensions invalides" if invalid_extensions else "")
+    version = _shell_version(context)
+    if version is None or install_extension is None:
+        return 20, summary + ". GNOME Shell ou installateur indisponible."
+    installed = _run(context, ["gnome-extensions", "list"])
+    if installed.returncode:
+        return 20, summary + ". Session GNOME Shell inaccessible. Relancer ./import.sh --only gnome dans GNOME."
+    known = set(_valid_uuid_list(installed.stdout))
+    pending = {}
+    failed = invalid_extensions
+    verified = 0
+    successes = {}
+    for uuid, enabled in extensions:
+        code, reason = install_extension(
+            uuid, version, enabled=enabled, command_runner=context.get("run_command"),
+            opener=context.get("extension_opener"),
+        )
+        if code == 0 or (code == 20 and reason == "extension installed; activation pending"):
+            successes[uuid] = enabled
+        else:
+            failed += 1
 
-    if partial:
-        return 20, f"GNOME restore incomplete; {applied_keys} dconf keys applied"
-    return 0, f"{applied_keys} dconf keys and {len(extensions)} extension states applied"
+    active = _run(context, ["gnome-extensions", "list", "--active"])
+    disabled = _run(context, ["gnome-extensions", "list", "--disabled"])
+    active_ids = set(_valid_uuid_list(active.stdout)) if not active.returncode else set()
+    disabled_ids = set(_valid_uuid_list(disabled.stdout)) if not disabled.returncode else set()
+    for uuid, enabled in successes.items():
+        if uuid in (active_ids if enabled else disabled_ids):
+            verified += 1
+        elif uuid not in known:
+            pending[uuid] = enabled
+        else:
+            failed += 1
+
+    summary += f", {verified}/{len(extensions)} extensions vérifiées"
+    if failed:
+        summary += f", {failed} échecs ou incompatibilités"
+    if pending:
+        if _queue_extension_states(context, pending):
+            summary += f", {len(pending)} en attente de reconnexion"
+        else:
+            summary += ". Après reconnexion relancer ./import.sh --only gnome"
+    if any(enabled for _, enabled in extensions):
+        switch = _run(context, ["gsettings", "get", "org.gnome.shell", "disable-user-extensions"])
+        if switch.returncode == 0 and switch.stdout.strip() == "true":
+            partial = True
+            summary += ". Extensions désactivées globalement dans GNOME"
+    return (20 if partial or verified != len(extensions) else 0), summary
