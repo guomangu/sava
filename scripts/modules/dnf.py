@@ -435,7 +435,7 @@ def apply(payload: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, 
     raw_packages = payload.get("packages", [])
     if not isinstance(raw_packages, list):
         return 1, "invalid package manifest"
-    if any(not isinstance(item, str) or _package_name(item) is None for item in raw_packages):
+    if any(not isinstance(item, str) or _package_name(item) != item for item in raw_packages):
         return 1, "invalid package manifest"
     packages = sorted(set(raw_packages))
     repo_ids = payload.get("third_party_repository_ids", [])
@@ -474,7 +474,7 @@ def apply(payload: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, 
             "repoquery",
             "--available",
             "--qf",
-            "%{name}",
+            "%{name}\\n",
             *packages,
         ],
     )
@@ -484,7 +484,11 @@ def apply(payload: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, 
         if availability_known
         else set()
     )
-    missing_count = len(set(packages) - available_names) if availability_known else 0
+    missing = tuple(sorted(set(packages) - available_names)) if availability_known else ()
+    # Report only validated manifest names, never raw package-manager output.
+    if isinstance(context, dict):
+        context["dnf_unavailable"] = missing
+    missing_count = len(missing)
     result = _run(
         context,
         [
