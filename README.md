@@ -175,6 +175,26 @@ les [chemins relatifs aux descripteurs](https://docs.python.org/3.11/library/os.
 [`os.replace`](https://docs.python.org/3.11/library/os.html#os.replace) et
 [`os.supports_dir_fd`](https://docs.python.org/3.11/library/os.html#os.supports_dir_fd).
 
+### Reprendre uniquement GNOME après une migration
+
+Gardez le manifeste du poste source. Dans un terminal de la session GNOME
+cible, avec votre compte habituel et sans sudo, lancez `./import.sh --only gnome`.
+Cette commande remplace le rapport précédent. Les applications et Flatpaks
+ne sont pas réinstallés. Les réglages dconf autorisés sont réappliqués après
+sauvegarde privée. Pour les extensions manquantes, Sava accepte les archives
+compatibles du service GNOME, y compris sa redirection HTTPS vers le même
+fichier sur `cdn.extensions.gnome.org`.
+
+Si le rapport indique une attente de reconnexion (code 20), fermez la session
+GNOME puis reconnectez-vous. Contrôlez les extensions avec
+`gnome-extensions list --active`. Relancez la même commande d’import pour
+vérifier les états si nécessaire. Si les extensions sont désactivées globalement,
+vérifiez l’interrupteur général dans l’application Extensions. Sava ne force
+ni cet interrupteur ni la compatibilité avec une version de Shell non déclarée.
+
+Le test facultatif `tests/e2e/gnome-headless.sh` utilise deux sessions GNOME
+Shell isolées, une extension locale de test et une base dconf temporaire.
+
 Chaque réponse du service officiel d’extensions GNOME (compatibilité puis
 archive, si nécessaire) dispose d’un budget total de 60 secondes pour
 l’ouverture et la lecture. L’opener HTTPS officiel recalcule le temps restant
