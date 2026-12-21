@@ -1,6 +1,6 @@
 # Roadmap Autonome — sava
 
-_Dernière mise à jour : 2026-12-21T22:23:11+01:00_
+_Dernière mise à jour : 2026-12-21T22:48:10+01:00_
 
 - [x] **Jalon 1 — Socle, configuration et sécurité** (`DONE` — 2026-12-13T21:13:05+01:00)
   - Socle intégré : configuration des 14 modules, règles fail-closed, assainisseur de manifestes et moteur de dotfiles avec allowlist, no-follow, backup privé et écriture atomique. Identités source traitées en mémoire vers des jetons, findings expurgés. Validation : 25/25 tests unitaires, bash -n et git diff --check passés; main et 4 worktrees propres. Aucun HOME privé lu ni export réel lancé. ShellCheck absent; élévation sudo indisponible dans cet environnement.
@@ -116,3 +116,5 @@ _Dernière mise à jour : 2026-12-21T22:23:11+01:00_
   - Audit seul sur 491010e. 361 tests réussis, 1 ignoré. E2E Podman réussi avec DNF partiel et contrôle Zed indépendant. Qualification complète refusée. Priorités avant migration : préserver le manifeste précédent en cas de collecte partielle, empêcher les écrasements concurrents, séparer les noms repoquery, gérer le préfixe npm absent et ajouter -i au contrôle Zed. Revalider sur poste graphique.
 - [x] **Jalon 57 — Fiabiliser la migration Fedora 44 vers 45** (`DONE` — 2026-12-21T22:23:11+01:00)
   - Code f3694c9. Archive privée du manifeste avant remplacement, création exclusive des dotfiles, liste DNF séparée et rapport des absents, arrêt DNF sur requête échouée, profil npm neuf, diagnostic éditeurs, vérification Zed active. 365 tests réussis et test root validé séparément sous podman unshare. E2E Fedora 44 vers 45 réussi en conteneurs (jq et réglages de test). Dépôts tiers non activés, valeurs sensibles exclues. Un poste graphique complet reste à qualifier.
+- [x] **Jalon 58 — Restauration GNOME après reconnexion** (`DONE` — 2026-12-21T22:48:10+01:00)
+  - Redirection contrôlée vers le CDN GNOME, activation différée et bilan vérifié. 375 tests réussis plus le test root isolé, archive publique Dash to Dock validée pour Shell 51 sans installation. Test hors ligne réussi avec une extension synthétique sur deux sessions Shell 50.6 et réglage dconf persistant. Validation sur le poste cible et compatibilité individuelle des extensions encore à confirmer.
