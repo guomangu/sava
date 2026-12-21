@@ -473,10 +473,36 @@ def _load_manifest_file(path: Path, sync: dict[str, Any], rules: dict[str, Any])
         raise OrchestratorError("manifest exceeds the safe nesting limit") from exc
 
 
+def _backup_manifest(parent_fd: int, name: str, home: Path, previous: os.stat_result) -> None:
+    from scripts.lib import dotfiles_engine as engine
+
+    home_fd = engine._open_home_directory_fd(home)
+    try:
+        archive = engine._open_parent_directory(
+            home_fd, (".local", "state", "sava", "manifests"), create=True
+        )
+        if archive is None:
+            raise OrchestratorError("manifest backup directory unavailable")
+        try:
+            engine._copy_existing_to_backup_at(
+                parent_fd, name, archive, f"sava-{secrets.token_hex(16)}.json",
+                max_bytes=MAX_MANIFEST_BYTES,
+                expected_source_signature=engine._file_signature(previous),
+            )
+            os.fsync(archive)
+            if engine._file_signature(os.stat(name, dir_fd=parent_fd, follow_symlinks=False)) != engine._file_signature(previous):
+                raise OrchestratorError("manifest changed during backup")
+        finally:
+            os.close(archive)
+    finally:
+        os.close(home_fd)
+
+
 def _atomic_publish_manifest(
     manifest: dict[str, Any],
     target: Path,
     *,
+    backup_home: Path | None = None,
     sync: dict[str, Any],
     rules: dict[str, Any],
     source_username: str | None,
@@ -641,6 +667,13 @@ def _atomic_publish_manifest(
         # symlink entry itself and never follows it, while this check preserves
         # the established policy of rejecting symlink/non-regular destinations.
         validate_destination()
+        if backup_home is not None:
+            try:
+                previous = os.stat(target.name, dir_fd=parent_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                previous = None
+            if previous is not None:
+                _backup_manifest(parent_fd, target.name, backup_home, previous)
         os.replace(
             stage_file_name,
             target.name,
@@ -904,12 +937,14 @@ def run_export(
             _atomic_publish_manifest(
                 sanitized,
                 destination,
+                backup_home=current_home,
                 sync=sync,
                 rules=rules,
                 source_username=username,
                 source_hostname=hostname,
             )
-        _print_records(records, prefix="Export simulé; aucun fichier publié." if dry_run else "Export terminé.")
+        prefix = "Export partiel publié (code 20)." if overall_partial else "Export terminé."
+        _print_records(records, prefix="Export simulé; aucun fichier publié." if dry_run else prefix)
         return 1 if overall_failure else (20 if overall_partial else 0)
     except SecurityAbort as exc:
         print(f"sava: {exc}", file=sys.stderr)
@@ -922,7 +957,7 @@ def run_export(
         return 1
 
 
-def _report_text(records: Sequence[ModuleRecord], *, source_release: str, target_release: str | None) -> str:
+def _report_text(records: Sequence[ModuleRecord], *, source_release: str, target_release: str | None, unavailable: Sequence[str] = ()) -> str:
     lines = [
         "# Rapport de restauration Sava",
         "",
@@ -935,6 +970,9 @@ def _report_text(records: Sequence[ModuleRecord], *, source_release: str, target
     for record in records:
         detail = record.detail.replace("|", "\\|") if record.detail else "—"
         lines.append(f"| {record.name} | {record.status} | {record.item_count} | {detail} |")
+    if unavailable:
+        lines.extend(["", "## Paquets absents des dépôts Fedora vérifiés", ""])
+        lines.extend(f"- `{package}`" for package in unavailable)
     lines.extend(
         [
             "",
@@ -1228,7 +1266,13 @@ def run_import(
 
         _print_records(records, prefix="Simulation d’import; aucun changement ni rapport écrit." if dry_run else "Restauration terminée.")
         if not dry_run:
-            report = _report_text(records, source_release=source_release, target_release=target_release)
+            unavailable = [
+                package for package in context.get("dnf_unavailable", ())
+                if isinstance(package, str) and re.fullmatch(r"[A-Za-z0-9_+][A-Za-z0-9_.+-]{0,199}", package)
+                and _record_result("dnf", 20, package, {}, context).detail == package
+            ]
+            report = _report_text(records, source_release=source_release, target_release=target_release,
+                                  unavailable=unavailable)
             _atomic_write_report(Path(context["report_path"]), report)
         return 1 if overall_failure else (20 if overall_partial else 0)
     except SecurityAbort as exc:

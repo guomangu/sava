@@ -114,6 +114,10 @@ class PartialExportOrchestratorTests(unittest.TestCase):
 
             output = stderr.getvalue()
             self.assertEqual(status, 20, output)
+            backups = list((home / ".local/state/sava/manifests").glob("*.json"))
+            self.assertEqual(len(backups), 1)
+            self.assertEqual(backups[0].read_text(), "previous manifest fixture")
+            self.assertEqual(backups[0].stat().st_mode & 0o777, 0o600)
             self.assertEqual(calls, ["python", "rust"])
             self.assertEqual(observed_homes, [home, home])
             self.assertIn("[PARTIAL] python", output)
