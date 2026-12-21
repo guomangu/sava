@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -26,6 +27,11 @@ try:
     from scripts.lib.gnome_ext_installer import install_extension
 except ImportError:  # Parent may integrate files independently; extension step is then partial.
     install_extension = None  # type: ignore[assignment]
+
+try:
+    from scripts.lib.gnome_ext_installer import DIAGNOSTICS
+except ImportError:
+    DIAGNOSTICS = {}
 
 _UUID_RE = re.compile(
     r"^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,78}[A-Za-z0-9])?@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
@@ -546,6 +552,9 @@ def _queue_extension_states(context: Mapping[str, Any], pending: dict[str, bool]
 
 def apply(payload: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, str]:
     """Apply allowlisted GNOME settings/extensions after private backup."""
+    diagnostics: list[tuple[int, str]] = []
+    if isinstance(context, dict):
+        context["gnome_diagnostics"] = diagnostics
     if not isinstance(payload, Mapping):
         return 1, "invalid GNOME manifest"
     if set(payload) - {"dconf", "extensions"}:
@@ -561,17 +570,19 @@ def apply(payload: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, 
     extensions_raw = payload.get("extensions", [])
     if not isinstance(extensions_raw, list):
         return 1, "invalid GNOME extension manifest"
-    extensions: list[tuple[str, bool]] = []
+    extensions: list[tuple[int, str, bool]] = []
     invalid_extensions = 0
-    for item in extensions_raw:
+    for position, item in enumerate(extensions_raw, 1):
         if not isinstance(item, Mapping) or set(item) - {"uuid", "enabled"}:
+            diagnostics.append((position, "Entrée invalide"))
             invalid_extensions += 1
             continue
         uuid = item.get("uuid")
         if not isinstance(uuid, str) or not _UUID_RE.fullmatch(uuid) or not isinstance(item.get("enabled"), bool):
+            diagnostics.append((position, "Entrée invalide"))
             invalid_extensions += 1
             continue
-        extensions.append((uuid, item["enabled"]))
+        extensions.append((position, uuid, item["enabled"]))
 
     if context.get("dry_run"):
         if invalid_extensions:
@@ -613,42 +624,53 @@ def apply(payload: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, 
         return 20, summary + ". Session GNOME Shell inaccessible. Relancer ./import.sh --only gnome dans GNOME."
     known = set(_valid_uuid_list(installed.stdout))
     pending = {}
-    failed = invalid_extensions
     verified = 0
-    successes = {}
-    for uuid, enabled in extensions:
+    successes = []
+    for position, uuid, enabled in extensions:
         code, reason = install_extension(
             uuid, version, enabled=enabled, command_runner=context.get("run_command"),
             opener=context.get("extension_opener"),
         )
         if code == 0 or (code == 20 and reason == "extension installed; activation pending"):
-            successes[uuid] = enabled
+            successes.append((position, uuid, enabled))
         else:
-            failed += 1
+            # Never report command output, an extension ID or an untrusted error.
+            safe_reason = reason if isinstance(reason, str) and reason in DIAGNOSTICS else "Erreur inconnue"
+            diagnostics.append((position, safe_reason))
 
     active = _run(context, ["gnome-extensions", "list", "--active"])
     disabled = _run(context, ["gnome-extensions", "list", "--disabled"])
     active_ids = set(_valid_uuid_list(active.stdout)) if not active.returncode else set()
     disabled_ids = set(_valid_uuid_list(disabled.stdout)) if not disabled.returncode else set()
-    for uuid, enabled in successes.items():
+    for position, uuid, enabled in successes:
         if uuid in (active_ids if enabled else disabled_ids):
             verified += 1
+        elif (active if enabled else disabled).returncode:
+            diagnostics.append((position, "Commande de vérification indisponible"))
         elif uuid not in known:
             pending[uuid] = enabled
         else:
-            failed += 1
+            diagnostics.append((position, "Extension inactive" if enabled else "Désactivation non confirmée"))
 
-    summary += f", {verified}/{len(extensions)} extensions vérifiées"
-    if failed:
-        summary += f", {failed} échecs ou incompatibilités"
+    summary = f"Shell {version}, {summary}, {verified}/{len(extensions_raw)} extensions vérifiées"
+    diagnostics.sort()
+    labels = {**DIAGNOSTICS, "Commande de vérification indisponible": "vérification"}
+    counts = Counter(labels.get(reason, reason) for _, reason in diagnostics)
+    if counts:
+        summary += f", {len(diagnostics)} échecs"
     if pending:
         if _queue_extension_states(context, pending):
             summary += f", {len(pending)} en attente de reconnexion"
         else:
             summary += ". Après reconnexion relancer ./import.sh --only gnome"
-    if any(enabled for _, enabled in extensions):
+    if any(enabled for _, _, enabled in extensions):
         switch = _run(context, ["gsettings", "get", "org.gnome.shell", "disable-user-extensions"])
         if switch.returncode == 0 and switch.stdout.strip() == "true":
             partial = True
             summary += ". Extensions désactivées globalement dans GNOME"
+    for category, count in counts.most_common():
+        item = f", {category}: {count}"
+        if len(summary) + len(item) >= 240:
+            break
+        summary += item
     return (20 if partial or verified != len(extensions) else 0), summary
