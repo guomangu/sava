@@ -86,6 +86,24 @@ class DotfileDirfdRaceTests(unittest.TestCase):
 
         return audited_open, audited_replace, calls
 
+    def test_concurrent_creation_is_never_overwritten(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            home = Path(temp_dir)
+            target = home / ".config/starship.toml"
+            publish = dotfiles_engine._atomic_write_at
+
+            def concurrent_write(*args, **kwargs):
+                target.write_bytes(b"concurrent")
+                return publish(*args, **kwargs)
+
+            with mock.patch.object(dotfiles_engine, "_atomic_write_at", concurrent_write):
+                result = dotfiles_engine.apply_files(
+                    self._entries(), home, allowlist=[".config/starship.toml"]
+                )
+            self.assertEqual(b"concurrent", target.read_bytes())
+            self.assertEqual("FAILED", result[0]["status"])
+            self.assertFalse(any(target.parent.glob(".sava-*")))
+
     def test_existing_target_read_backup_and_write_stay_on_open_directory(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             base = Path(temp_dir)
