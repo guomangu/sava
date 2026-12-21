@@ -265,7 +265,7 @@ class GnomeResponseDeadlineTests(unittest.TestCase):
         elapsed = time.monotonic() - started
 
         self.assertEqual(code, 20)
-        self.assertEqual(detail, "extension unavailable, incompatible, or failed security validation")
+        self.assertEqual(detail, "Délai réseau dépassé")
         self.assertLess(elapsed, 1.0, f"response exceeded total deadline too slowly: {elapsed:.3f}s")
         self.assertEqual(len(opener.responses), 1)
         self.assertGreaterEqual(opener.responses[0].close_calls, 1)
