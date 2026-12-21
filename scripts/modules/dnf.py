@@ -453,7 +453,7 @@ def apply(payload: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, 
         trusted_repos = _verified_fedora_repos(context, dnf)
         if not trusted_repos:
             return 20, "no enabled Fedora repository passed the local GPG key trust policy"
-        detail = f"would install {len(packages)} package names from {len(trusted_repos)} verified Fedora repositories"
+        detail = f"plan: {len(packages)} package names, {len(trusted_repos)} verified Fedora repositories, availability not checked"
         if has_unverified_repos:
             detail += "; source third-party repositories remain disabled"
             return 20, detail
@@ -478,13 +478,10 @@ def apply(payload: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, 
             *packages,
         ],
     )
-    availability_known = available_result.returncode == 0
-    available_names = (
-        {name for line in available_result.stdout.splitlines() if (name := _package_name(line))}
-        if availability_known
-        else set()
-    )
-    missing = tuple(sorted(set(packages) - available_names)) if availability_known else ()
+    if available_result.returncode != 0:
+        return 20, "package availability could not be verified; installation skipped"
+    available_names = {name for line in available_result.stdout.splitlines() if (name := _package_name(line))}
+    missing = tuple(sorted(set(packages) - available_names))
     # Report only validated manifest names, never raw package-manager output.
     if isinstance(context, dict):
         context["dnf_unavailable"] = missing
@@ -510,12 +507,10 @@ def apply(payload: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, 
         timeout=max(60, int(context.get("command_timeout", 600))),
     )
     if result.returncode == 0:
-        if has_unverified_repos or missing_count or not availability_known:
+        if has_unverified_repos or missing_count:
             details: list[str] = []
             if missing_count:
                 details.append(f"{missing_count} target package names unavailable")
-            if not availability_known:
-                details.append("package availability could not be verified")
             if has_unverified_repos:
                 details.append("unverified repositories were not enabled")
             return 20, "; ".join(details)

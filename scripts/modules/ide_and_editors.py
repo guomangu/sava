@@ -441,7 +441,7 @@ def collect(context: Mapping[str, Any]) -> tuple[dict[str, Any], int, str]:
     if partial:
         detail = "Collecte des réglages éditeur partielle."
         if audit_summary:
-            detail += f" Rejets JSON: {audit_summary}."
+            detail += f" Valeurs non portables ou sensibles exclues du JSON: {audit_summary}."
         if reason_summary:
             detail += f" Fichiers: {reason_summary}. Contenus refusés non journalisés."
         elif not audit_summary:

@@ -558,6 +558,7 @@ class OrchestratorPipelineTests(unittest.TestCase):
             @staticmethod
             def apply(_payload: object, _context: object) -> tuple[int, str]:
                 calls.append("dnf")
+                _context["dnf_unavailable"] = ("sample-package", "bad|name", "target-user")
                 return 1, "failed with fake secret ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
 
         class Flatpak:
@@ -603,6 +604,9 @@ class OrchestratorPipelineTests(unittest.TestCase):
             self.assertTrue(report.is_file())
             report_text = report.read_text(encoding="utf-8")
             self.assertIn("| dnf | FAILED |", report_text)
+            self.assertIn("- `sample-package`", report_text)
+            self.assertNotIn("bad|name", report_text)
+            self.assertNotIn("target-user", report_text)
             self.assertIn("| flatpak | OK |", report_text)
             self.assertNotIn("ghp_", report_text)
             self.assertNotIn("ghp_", stderr.getvalue())

@@ -605,6 +605,17 @@ class DnfModuleTests(unittest.TestCase):
                 if argument.startswith("--repo=")
             ]
             self.assertEqual(scoped_options, [repo_option, repo_option])
+
+            def offline(argv, **kwargs):
+                if "--available" in argv:
+                    return subprocess.CompletedProcess(argv, 1, "", "")
+                return runner(argv, **kwargs)
+
+            context = self._trusted_context(runner, trusted_dir)
+            context["run_command"] = offline
+            status, _ = dnf.apply({"packages": ["jq"]}, context)
+            self.assertEqual(status, 20)
+            self.assertEqual(sum("install" in args for args, _ in runner.calls), 1)
             self.assertNotIn("--repo=rpmfusion-free", scoped_options)
             self.assertIn("--setopt=gpgcheck=True", install)
             self.assertIn("--setopt=auto_import_local_keys=True", install)

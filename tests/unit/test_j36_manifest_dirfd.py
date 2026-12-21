@@ -308,6 +308,23 @@ class ManifestDirfdPublicationTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
             self.assertEqual(list(project.glob(".sava-stage-*")), [])
 
+    def test_backup_directory_fsync_failure_preserves_previous_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project, home, target = self._fixture_export_paths(Path(temp_dir))
+            target.write_bytes(b"previous manifest")
+            original = orchestrator.os.fsync
+
+            def fail_backup(fd: int) -> None:
+                if stat.S_ISDIR(os.fstat(fd).st_mode):
+                    raise OSError("archive failure")
+                original(fd)
+
+            with mock.patch.object(orchestrator.os, "fsync", side_effect=fail_backup):
+                status, _ = self._run_fixture_export(project, home, target)
+            self.assertEqual(status, 1)
+            self.assertEqual(target.read_bytes(), b"previous manifest")
+            self.assertEqual(list(project.glob(".sava-stage-*")), [])
+
     def test_directory_fsync_failure_keeps_successful_publication(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             project, home, target = self._fixture_export_paths(Path(temp_dir))
@@ -320,6 +337,9 @@ class ManifestDirfdPublicationTests(unittest.TestCase):
             def fail_directory_fsync(descriptor: int) -> None:
                 mode = original_fstat(descriptor).st_mode
                 if stat.S_ISDIR(mode):
+                    if not os.path.samestat(original_fstat(descriptor), project.stat()):
+                        fsync_descriptor_types.append("archive")
+                        return original_fsync(descriptor)
                     fsync_descriptor_types.append("directory")
                     raise OSError("private directory fsync fixture failure")
                 fsync_descriptor_types.append("file")
@@ -329,7 +349,7 @@ class ManifestDirfdPublicationTests(unittest.TestCase):
                 status, diagnostic = self._run_fixture_export(project, home, target)
 
             self.assertEqual(status, 0)
-            self.assertEqual(fsync_descriptor_types, ["file", "directory"])
+            self.assertEqual(fsync_descriptor_types, ["file", "file", "archive", "directory"])
             self.assertNotIn("private directory fsync fixture failure", diagnostic)
             self.assertIn("Export terminé.", diagnostic)
             manifest = orchestrator._parse_manifest(target.read_bytes())

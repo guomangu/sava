@@ -342,7 +342,7 @@ def _safe_detail(
         if audit_value(cleaned, rules=rules, source_username=source_username, source_hostname=source_hostname):
             return "Détails masqués pour raisons de sécurité."
         cleaned = " ".join(cleaned.split())
-        cleaned = re.sub(r"[^A-Za-zÀ-ÿ0-9 _.,:;()/+-]", "", cleaned)
+        cleaned = re.sub(r"[^A-Za-zÀ-ÿ0-9 _~.,:;()/+-]", "", cleaned)
         return cleaned[:240]
     except (SanitizationError, TypeError, ValueError):
         return "Détails masqués pour raisons de sécurité."
@@ -489,7 +489,6 @@ def _backup_manifest(parent_fd: int, name: str, home: Path, previous: os.stat_re
                 max_bytes=MAX_MANIFEST_BYTES,
                 expected_source_signature=engine._file_signature(previous),
             )
-            os.fsync(archive)
             if engine._file_signature(os.stat(name, dir_fd=parent_fd, follow_symlinks=False)) != engine._file_signature(previous):
                 raise OrchestratorError("manifest changed during backup")
         finally:
