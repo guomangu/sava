@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Install GNOME extensions only after a bounded official compatibility check.
 
-The helper contacts only extensions.gnome.org over HTTPS. Network access and
+The helper contacts extensions.gnome.org and its archive CDN over HTTPS. Network access and
 the command runner are injectable so callers can test error paths offline.
 """
 
@@ -124,10 +124,28 @@ def _allowed_https_url(url: str, *, require_download_path: bool = False) -> str:
     return url
 
 
+def _is_archive_cdn(url: str) -> bool:
+    # No query, userinfo, port, escapes, subdirectories or alternate hosts.
+    return bool(re.fullmatch(
+        r"https://cdn[.]extensions[.]gnome[.]org/extension-data/"
+        r"[A-Za-z0-9_-][A-Za-z0-9_.-]*[.]v[0-9]+[.]shell-extension[.]zip",
+        url,
+    ))
+
+
 class _OfficialRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, *, archive: bool = False) -> None:
+        super().__init__()
+        self.archive = archive
+
+
     def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
         try:
-            _allowed_https_url(newurl)
+            # Only mirror the exact file selected by the official archive service.
+            _allowed_https_url(req.full_url)
+            if not (self.archive and _is_archive_cdn(newurl)
+                    and req.full_url == newurl.replace("https://cdn.", "https://", 1)):
+                _allowed_https_url(newurl)
         except ExtensionInstallError:
             close = getattr(fp, "close", None)
             if callable(close):
@@ -356,10 +374,11 @@ def _open_bounded(
         url,
         headers={"User-Agent": "Sava/0.1 (GNOME extension restore)"},
     )
+    archive = urllib.parse.urlsplit(url).path.startswith("/download-extension/")
     active_opener = opener
     if active_opener is None:
         active_opener = urllib.request.build_opener(
-            _OfficialRedirectHandler(),
+            _OfficialRedirectHandler(archive=archive),
             _DeadlineHTTPSHandler(deadline, operation_timeout),
         )
     try:
@@ -368,7 +387,8 @@ def _open_bounded(
         try:
             _remaining(deadline)
             final_url = response.geturl() if hasattr(response, "geturl") else url
-            _allowed_https_url(final_url)
+            if not (archive and _is_archive_cdn(final_url)):
+                _allowed_https_url(final_url)
             headers = getattr(response, "headers", {})
             length = headers.get("Content-Length") if hasattr(headers, "get") else None
             if length:
@@ -626,7 +646,7 @@ def install_extension(
                 timeout=30,
             )
             if getattr(state_result, "returncode", 1) != 0:
-                return 20, "extension state could not be applied"
+                return 20, "extension installed; activation pending"
     except (OSError, subprocess.SubprocessError, TimeoutError):
         return 20, "extension installation failed"
     return 0, "extension installed and state applied"
