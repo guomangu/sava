@@ -328,7 +328,7 @@ podman exec "$TARGET_CONTAINER" ./import.sh --no-sudo --no-gui \
     || { tail -n 40 "$TMP_DIR/import-apply.log" >&2; fail 'Target user-settings import failed.'; }
 bob_report_uid=$(podman exec "$TARGET_CONTAINER" stat -c '%u' /opt/sava/RESTORE_REPORT.md)
 [[ $bob_report_uid == 10001 ]] || fail 'The bob import did not replace the root-owned restore report.'
-podman exec "$TARGET_CONTAINER" python3 - <<'TARGET_VERIFY'
+zed_check=$(podman exec -i "$TARGET_CONTAINER" python3 -I - <<'TARGET_VERIFY'
 import json
 from pathlib import Path
 settings = Path.home() / ".config/zed/settings.json"
@@ -336,7 +336,10 @@ data = json.loads(settings.read_text(encoding="utf-8"))
 assert data.get("theme") == "One Dark"
 assert data.get("project_directory") == "/home/bob/workspace"
 assert data.get("tab_size") == 2
+print("zed-verified")
 TARGET_VERIFY
+)
+[[ $zed_check == zed-verified ]] || fail 'Zed verification did not run.'
 backup_path=$(podman exec "$TARGET_CONTAINER" find /home/bob/.local/state/sava/backups \
     -type f -path '*/.config/zed/settings.json' -print -quit)
 [[ -n $backup_path ]] || fail 'The previous target IDE settings were not backed up.'
