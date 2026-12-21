@@ -184,20 +184,22 @@ class DnfTargetCompatibilityTests(unittest.TestCase):
             key_path.write_text("synthetic Fedora public key", encoding="utf-8")
             runner = self.Runner(key_path)
 
+            context = {
+                "run_command": runner,
+                "trusted_gpg_key_dirs": [key_dir],
+                "target_fedora_version": "45",
+                "arch": "x86_64",
+                "dry_run": False,
+            }
             status, detail = dnf.apply(
                 {
                     "packages": ["system76-scheduler", "vim-enhanced"],
                     "third_party_repository_ids": [],
                     "repository_auto_enable": False,
                 },
-                {
-                    "run_command": runner,
-                    "trusted_gpg_key_dirs": [key_dir],
-                    "target_fedora_version": "45",
-                    "arch": "x86_64",
-                    "dry_run": False,
-                },
+                context,
             )
+            self.assertEqual(context["dnf_unavailable"], ("system76-scheduler",))
 
         calls = [argv for argv, _options in runner.calls]
         install_calls = [argv for argv in calls if "install" in argv]

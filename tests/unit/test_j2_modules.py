@@ -582,10 +582,10 @@ class DnfModuleTests(unittest.TestCase):
                 repo_id: self._repo_config(repo_id, key_path, release="45")
                 for repo_id in ("fedora", "updates")
             }
-            runner = self.Runner(release="45", key_path=key_path, configs=configs)
+            runner = self.Runner(release="45", key_path=key_path, configs=configs, available_packages="jq\nvim-enhanced\n")
 
             code, _detail = dnf.apply(
-                {"packages": ["vim-enhanced"], "third_party_repository_ids": [], "repository_auto_enable": False},
+                {"packages": ["jq", "vim-enhanced"], "third_party_repository_ids": [], "repository_auto_enable": False},
                 self._trusted_context(runner, trusted_dir),
             )
 
@@ -593,6 +593,7 @@ class DnfModuleTests(unittest.TestCase):
             repo_option = "--repo=fedora,updates"
             availability = next(call for call, _kwargs in runner.calls if "--available" in call)
             install = next(call for call, _kwargs in runner.calls if "install" in call)
+            self.assertEqual(availability[availability.index("--qf") + 1], r"%{name}\n")
             self.assertEqual(availability[1], repo_option)
             self.assertEqual(install[1], repo_option)
             scoped_options = [
