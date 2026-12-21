@@ -695,7 +695,7 @@ def _atomic_write_at(
     *,
     expected_target_signature: tuple[int, int, int, int, int, int] | None = None,
 ) -> None:
-    """Atomically replace a basename relative to an already-open directory."""
+    """Atomically create or replace a basename relative to an already-open directory."""
 
     descriptor: int | None = None
     temporary: str | None = None
@@ -725,7 +725,12 @@ def _atomic_write_at(
             current = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
             if not stat.S_ISREG(current.st_mode) or _file_signature(current) != expected_target_signature:
                 raise DotfileEngineError("existing target changed before replacement")
-        os.replace(temporary, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+            os.replace(temporary, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        else:
+            # Publish only if the target is still absent, even for dangling links.
+            os.link(temporary, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd,
+                    follow_symlinks=False)
+            os.unlink(temporary, dir_fd=parent_fd)
         temporary = None
         # The file is already published; directory fsync only improves the
         # durability of its name and must not turn success into failure.
