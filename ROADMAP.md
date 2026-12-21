@@ -1,6 +1,6 @@
 # Roadmap Autonome — sava
 
-_Dernière mise à jour : 2026-12-21T22:55:10+01:00_
+_Dernière mise à jour : 2026-12-21T23:00:51+01:00_
 
 - [x] **Jalon 1 — Socle, configuration et sécurité** (`DONE` — 2026-12-13T21:13:05+01:00)
   - Socle intégré : configuration des 14 modules, règles fail-closed, assainisseur de manifestes et moteur de dotfiles avec allowlist, no-follow, backup privé et écriture atomique. Identités source traitées en mémoire vers des jetons, findings expurgés. Validation : 25/25 tests unitaires, bash -n et git diff --check passés; main et 4 worktrees propres. Aucun HOME privé lu ni export réel lancé. ShellCheck absent; élévation sudo indisponible dans cet environnement.
@@ -120,3 +120,5 @@ _Dernière mise à jour : 2026-12-21T22:55:10+01:00_
   - Redirection contrôlée vers le CDN GNOME, activation différée et bilan vérifié. 375 tests réussis plus le test root isolé, archive publique Dash to Dock validée pour Shell 51 sans installation. Test hors ligne réussi avec une extension synthétique sur deux sessions Shell 50.6 et réglage dconf persistant. Validation sur le poste cible et compatibilité individuelle des extensions encore à confirmer.
 - [x] **Jalon 59 — Diagnostiquer les échecs GNOME sans restauration** (`DONE` — 2026-12-21T22:55:10+01:00)
   - Diagnostic autonome sans installation, bilan par cause et rapport par position. Fedora 45 isolé, 377 tests réussis plus test root séparé. Archive témoin vérifiée avec version Shell simulée 51.1, panne DNS reconnue hors réseau. Aucun import sur le poste hôte. La cause des 20 échecs sur la cible reste à déterminer.
+- [x] **Jalon 60 — Repli réseau pour les extensions GNOME** (`DONE` — 2026-12-21T23:00:51+01:00)
+  - Repli HTTPS via curl système après panne de transport, contrôles de redirections et diagnostic réseau. 380 tests réussis plus test root séparé en conteneur Fedora 45. Coupure Python simulée, archive publique validée via curl pour Shell 51.2 sans installation. Panne DNS simulée reconnue. Aucun import hôte. Connexion réelle de la cible à confirmer.
