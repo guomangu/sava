@@ -167,6 +167,13 @@ précise que l’ordre de l’itérateur est arbitraire.
 
 ### Réponses du service d’extensions GNOME
 
+Le client Python peut transmettre une requête au curl système après une
+erreur de transport. Sava contrôle les destinations de redirection et valide
+toujours la compatibilité et le contenu ZIP avant installation. Un blocage
+commun aux deux clients, par exemple une panne réseau du poste, reste
+bloquant pour les extensions manquantes. Le détail des options de curl
+figure dans son [manuel officiel](https://curl.se/docs/manpage.html).
+
 Les réponses d’API de compatibilité et d’archive disposent chacune d’un budget
 total de 60 secondes, compté depuis l’ouverture jusqu’à la fin de lecture. Le
 délai existant de 20 secondes reste la limite d’une opération bloquante. Le

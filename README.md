@@ -188,6 +188,13 @@ du test réseau ne garantit pas la compatibilité de chaque extension.
 Lors d’un import réel, la rubrique Extensions GNOME dans `RESTORE_REPORT.md`
 indique les échecs par position dans la liste du manifeste, à partir de 1.
 
+En cas de panne de connexion du client Python, Sava peut réessayer avec
+`/usr/bin/curl` dans le temps restant. Ce mécanisme s’applique au diagnostic
+et à la récupération des extensions. Il ne contourne ni un certificat
+refusé ni un refus du service. Si le test échoue, conservez le manifeste
+et vérifiez la connexion du poste cible avant de relancer la restauration.
+Le test peut réussir même si certaines extensions manquent au catalogue.
+
 ### Reprendre uniquement GNOME après une migration
 
 Gardez le manifeste du poste source. Dans un terminal de la session GNOME
