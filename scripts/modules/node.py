@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 from collections.abc import Callable, Mapping
@@ -173,6 +174,19 @@ def apply(payload: Mapping[str, Any], context: Mapping[str, Any]) -> tuple[int, 
 
     prefix = home / ".npm-global"
     try:
+        try:
+            info = prefix.lstat()
+        except FileNotFoundError:
+            # npm list fails with ENOENT on a fresh user profile.
+            if context.get("dry_run", False):
+                return 0, (
+                    f"Simulation : {len(packages)} paquet(s) npm à installer; aucune écriture effectuée."
+                    + _PATH_NOTE
+                )
+            prefix.mkdir(mode=0o700)
+            info = prefix.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            return 20, "Préfixe npm non sûr; restauration ignorée."
         result = _run_npm(
             context,
             lambda user, global_: _list_command(user, global_, prefix),

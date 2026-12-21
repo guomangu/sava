@@ -105,6 +105,7 @@ class NodeModuleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             home = Path(temp_dir) / "target-home"
             home.mkdir()
+            (home / ".npm-global").mkdir()
             with patch.object(node.shutil, "which", return_value="/fake/npm"):
                 code, detail = node.apply(
                     {"npm": ["typescript"]},
@@ -116,7 +117,7 @@ class NodeModuleTests(unittest.TestCase):
             self.assertIn("PATH", detail)
             self.assertEqual(len(runner.calls), 1)
             self.assertEqual(runner.calls[0][0][1], "list")
-            self.assertEqual(list(home.iterdir()), [])
+            self.assertEqual(list((home / ".npm-global").iterdir()), [])
         self.assertEqual(len(runner.config_pairs), 1)
         self.assertFalse(any(path.exists() for path in runner.config_pairs[0]))
 
@@ -125,6 +126,7 @@ class NodeModuleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             home = Path(temp_dir) / "target-home"
             home.mkdir()
+            (home / ".npm-global").mkdir()
             with patch.object(node.shutil, "which", return_value="/fake/npm"):
                 rejected, _detail = node.apply(
                     {"npm": ["typescript", "bad;touch /tmp/sava-test"]},
