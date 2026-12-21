@@ -401,12 +401,68 @@ def _deadline_wrap_existing_response(
     response._sava_deadline_aware = True
 
 
+def _transport_failure(exc: Exception) -> bool:
+    if isinstance(exc, urllib.error.HTTPError):
+        return False
+    cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    return isinstance(cause, (OSError, http.client.RemoteDisconnected, http.client.IncompleteRead)) and not isinstance(
+        cause, (ssl.SSLError, urllib.error.HTTPError)
+    )
+
+
+def _curl_bounded(url: str, *, max_bytes: int, deadline: float, operation_timeout: float) -> bytes:
+    """Retry a transport failure with Fedora curl, checking each hop ourselves."""
+    _allowed_https_url(url)
+    archive = urllib.parse.urlsplit(url).path.startswith("/download-extension/")
+    redirects = _OfficialRedirectHandler(archive=archive)
+    # Preserve proxy routing but never load curlrc, TLS overrides or debug logs.
+    environment = {k: v for k, v in os.environ.items()
+                   if k.lower() in {"https_proxy", "all_proxy", "no_proxy"}}
+    for _ in range(6):
+        if not url.isascii() or re.search(r"[\\\x00-\x20\x7f]", url):
+            raise ExtensionInstallError("URL officielle invalide.")
+        remaining = _remaining(deadline)
+        try:
+            result = subprocess.run(
+                ["/usr/bin/curl", "-q", "--silent", "--globoff", "--proto", "=https",
+                 "--max-filesize", str(max_bytes), "--max-time", f"{remaining:.6f}",
+                 "--connect-timeout", f"{min(operation_timeout, remaining):.6f}",
+                 "--write-out", "%{stderr}%{http_code}\n%{redirect_url}", "--url", url],
+                env=environment, stdin=subprocess.DEVNULL, capture_output=True,
+                timeout=remaining, check=False,
+            )
+        except subprocess.TimeoutExpired:
+            raise _DeadlineExpired("Service officiel injoignable.") from None
+        except OSError as exc:
+            raise ExtensionInstallError("Service officiel injoignable.") from exc
+        _remaining(deadline)
+        if result.returncode == 63 or len(result.stdout) > max_bytes:
+            raise ExtensionInstallError("Réponse officielle trop volumineuse.")
+        if result.returncode:
+            cause = {5: socket.gaierror, 6: socket.gaierror, 28: TimeoutError,
+                     35: ssl.SSLError, 60: ssl.SSLError}.get(result.returncode, OSError)
+            raise ExtensionInstallError("Service officiel injoignable.") from cause()
+        status, _, location = result.stderr.partition(b"\n")
+        if status == b"200":
+            return result.stdout
+        if status not in {b"301", b"302", b"303", b"307", b"308"}:
+            code = int(status) if re.fullmatch(rb"[0-9]{3}", status) else 0
+            raise ExtensionInstallError("Erreur HTTP.") from urllib.error.HTTPError(url, code, "", {}, None)
+        if not location or len(location) > 8192 or not location.isascii():
+            raise ExtensionInstallError("Redirection officielle invalide.")
+        target = location.decode("ascii")
+        redirects.redirect_request(urllib.request.Request(url), None, int(status), "", {}, target)
+        url = target
+    raise ExtensionInstallError("Trop de redirections.")
+
+
 def _open_bounded(
     url: str,
     *,
     opener: Any,
     max_bytes: int,
     timeout: int = _TIMEOUT_SECONDS,
+    on_fallback: Callable[[Exception], None] | None = None,
     total_timeout: float | None = None,
 ) -> bytes:
     _allowed_https_url(url)
@@ -487,6 +543,11 @@ def _open_bounded(
     except ExtensionInstallError:
         raise
     except (http.client.HTTPException, OSError, urllib.error.URLError, TimeoutError, ValueError) as exc:
+        if opener is None and _transport_failure(exc):
+            _remaining(deadline)
+            if on_fallback is not None:
+                on_fallback(exc)
+            return _curl_bounded(url, max_bytes=max_bytes, deadline=deadline, operation_timeout=operation_timeout)
         raise ExtensionInstallError("Service officiel injoignable.") from exc
 
 
