@@ -175,6 +175,19 @@ les [chemins relatifs aux descripteurs](https://docs.python.org/3.11/library/os.
 [`os.replace`](https://docs.python.org/3.11/library/os.html#os.replace) et
 [`os.supports_dir_fd`](https://docs.python.org/3.11/library/os.html#os.supports_dir_fd).
 
+### Diagnostiquer GNOME sans importer
+
+Sur le poste cible, depuis le dossier Sava dans une session GNOME, lancez
+`python3 -I -S -B diagnostic-gnome.py`. Le diagnostic compare les extensions
+déclarées aux dossiers utilisateur et aux listes de GNOME Shell. Il teste
+le service officiel avec une seule extension publique, Dash to Dock, et
+la version locale de Shell. Il vérifie l’archive en mémoire sans l’exécuter
+ni l’installer. Les identifiants du manifeste ne sont pas envoyés. La réussite
+du test réseau ne garantit pas la compatibilité de chaque extension.
+
+Lors d’un import réel, la rubrique Extensions GNOME dans `RESTORE_REPORT.md`
+indique les échecs par position dans la liste du manifeste, à partir de 1.
+
 ### Reprendre uniquement GNOME après une migration
 
 Gardez le manifeste du poste source. Dans un terminal de la session GNOME

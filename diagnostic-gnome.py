@@ -54,9 +54,9 @@ def main():
         ego._validate_zip(data, uuid, version)
     except (ValueError, OSError) as exc:
         cause = exc.__cause__ or exc
-        reason = getattr(cause, "reason", cause)
+        reason = ego._download_failure(exc, "Réponse officielle refusée")
         code = getattr(cause, "code", None)
-        print("Échec", stage, type(reason).__name__, f"HTTP {code}" if isinstance(code, int) else "")
+        print("Échec", stage, reason, f"HTTP {code}" if isinstance(code, int) else "")
         return 20
     print("Archive témoin compatible, téléchargée et validée en mémoire.")
     return 0
