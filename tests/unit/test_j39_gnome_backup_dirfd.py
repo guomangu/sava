@@ -28,6 +28,8 @@ class GnomeBackupDirfdTests(unittest.TestCase):
     def _runner(self, calls: list[list[str]]):
         def run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
             calls.append(list(argv))
+            if argv == ["gnome-extensions", "list", "--active"]:
+                return subprocess.CompletedProcess(argv, 0, "test-extension@example.invalid\n", "")
             if argv[:2] == ["dconf", "dump"]:
                 return subprocess.CompletedProcess(argv, 0, _DUMP, "")
             if argv[:2] == ["gnome-shell", "--version"]:
