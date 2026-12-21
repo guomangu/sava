@@ -14,6 +14,8 @@ import json
 import math
 import os
 import re
+import socket
+import ssl
 import stat
 import subprocess
 import tempfile
@@ -45,6 +47,59 @@ _READ_CHUNK_BYTES = 64 * 1024
 
 class ExtensionInstallError(ValueError):
     """An extension cannot be installed safely; text is always redacted."""
+
+
+class _UnsupportedShell(ExtensionInstallError):
+    pass
+
+
+class _DeadlineExpired(ExtensionInstallError):
+    pass
+
+
+# Keep both report and summary strings independent of remote and CLI output.
+DIAGNOSTICS = {
+    "Résolution DNS impossible": "DNS",
+    "Connexion TLS refusée": "TLS",
+    "Délai réseau dépassé": "délai",
+    "Service GNOME inaccessible": "réseau",
+    "Ressource GNOME introuvable (HTTP 404)": "HTTP 404",
+    "Limite de requêtes atteinte (HTTP 429)": "HTTP 429",
+    "Accès refusé (HTTP 403)": "HTTP 403",
+    "Erreur HTTP du service GNOME": "HTTP",
+    "Métadonnées GNOME refusées": "API",
+    "Version GNOME non prise en charge": "compatibilité",
+    "Téléchargement de l’archive refusé": "archive",
+    "Archive ZIP invalide ou refusée": "ZIP",
+    "Commande GNOME indisponible": "commande",
+    "Installation locale impossible": "installation",
+    "Changement d’état impossible": "état",
+}
+
+
+def _download_failure(exc: Exception, fallback: str) -> str:
+    if isinstance(exc, _UnsupportedShell):
+        return "Version GNOME non prise en charge"
+    if isinstance(exc, _DeadlineExpired):
+        return "Délai réseau dépassé"
+    cause = exc.__cause__ if isinstance(exc, ExtensionInstallError) else exc
+    if isinstance(cause, urllib.error.HTTPError):
+        return {
+            403: "Accès refusé (HTTP 403)",
+            404: "Ressource GNOME introuvable (HTTP 404)",
+            429: "Limite de requêtes atteinte (HTTP 429)",
+        }.get(cause.code, "Erreur HTTP du service GNOME")
+    if isinstance(cause, urllib.error.URLError):
+        cause = cause.reason
+    if isinstance(cause, socket.gaierror):
+        return "Résolution DNS impossible"
+    if isinstance(cause, ssl.SSLError):
+        return "Connexion TLS refusée"
+    if isinstance(cause, TimeoutError):
+        return "Délai réseau dépassé"
+    if isinstance(cause, (OSError, http.client.HTTPException)) or isinstance(exc.__cause__, urllib.error.URLError):
+        return "Service GNOME inaccessible"
+    return fallback
 
 
 def _json_object_no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -311,7 +366,7 @@ class _DeadlineHTTPSHandler(urllib.request.HTTPSHandler):
 def _remaining(deadline: float) -> float:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        raise ExtensionInstallError("Service officiel injoignable.")
+        raise _DeadlineExpired("Service officiel injoignable.")
     return remaining
 
 
@@ -338,7 +393,7 @@ def _deadline_wrap_existing_response(
     buffered = fp.peek()
     prefix = fp.read(len(buffered)) if buffered else b""
     if time.monotonic() >= deadline:
-        raise ExtensionInstallError("Service officiel injoignable.")
+        raise _DeadlineExpired("Service officiel injoignable.")
     raw_reader = _DeadlineSocketRaw(sock, deadline, operation_timeout, prefix=prefix)
     wrapped_fp = io.BufferedReader(raw_reader)
     fp.close()
@@ -447,7 +502,7 @@ def _extension_download_url(info: Any, uuid: str, shell_version: str) -> str:
         None,
     )
     if not isinstance(version_map, dict) or version_key is None:
-        raise ExtensionInstallError("Extension non déclarée compatible avec cette version GNOME.")
+        raise _UnsupportedShell("Extension non déclarée compatible avec cette version GNOME.")
     version_info = version_map[version_key]
     if not isinstance(version_info, dict):
         raise ExtensionInstallError("Métadonnées de compatibilité invalides.")
@@ -567,7 +622,7 @@ def _validate_zip(data: bytes, expected_uuid: str, shell_version: str) -> None:
         or not all(isinstance(item, str) for item in supported)
         or shell_version not in supported and major_version not in supported
     ):
-        raise ExtensionInstallError("L’archive ne déclare pas la version GNOME cible.")
+        raise _UnsupportedShell("L’archive ne déclare pas la version GNOME cible.")
 
 
 def install_extension(
@@ -589,7 +644,7 @@ def install_extension(
     if not isinstance(shell_version, str) or not _SHELL_VERSION_RE.fullmatch(shell_version):
         return 1, "invalid GNOME Shell version"
     if not callable(command_runner):
-        return 20, "extension command unavailable"
+        return 20, "Commande GNOME indisponible"
 
     # Never overwrite extension code already installed on the target. Existing
     # code is kept as-is and only its enabled state is reconciled; newly fetched
@@ -611,19 +666,22 @@ def install_extension(
                 timeout=30,
             )
         except (OSError, subprocess.SubprocessError, TimeoutError):
-            return 20, "extension state could not be applied"
+            return 20, "Changement d’état impossible"
         if getattr(state_result, "returncode", 1) != 0:
-            return 20, "extension state could not be applied"
+            return 20, "Changement d’état impossible"
         return 0, "existing extension state applied without replacing code"
+    stage = "Métadonnées GNOME refusées"
     try:
         api_url = f"{_API_ROOT}/extension-info/?{urllib.parse.urlencode({'uuid': uuid, 'shell_version': shell_version})}"
         info_bytes = _open_bounded(api_url, opener=opener, max_bytes=_MAX_JSON_BYTES)
         info = _parse_json_bounded(info_bytes)
         download_url = _extension_download_url(info, uuid, shell_version)
+        stage = "Téléchargement de l’archive refusé"
         archive_bytes = _open_bounded(download_url, opener=opener, max_bytes=_MAX_ZIP_BYTES)
+        stage = "Archive ZIP invalide ou refusée"
         _validate_zip(archive_bytes, uuid, shell_version)
-    except (ExtensionInstallError, UnicodeError, json.JSONDecodeError, ValueError):
-        return 20, "extension unavailable, incompatible, or failed security validation"
+    except (ValueError, OSError, http.client.HTTPException) as exc:
+        return 20, _download_failure(exc, stage)
 
     try:
         with tempfile.TemporaryDirectory(prefix="sava-gnome-ext-") as temp_dir:
@@ -638,7 +696,7 @@ def install_extension(
                 timeout=60,
             )
             if getattr(install_result, "returncode", 1) != 0:
-                return 20, "extension installation failed"
+                return 20, "Installation locale impossible"
             action = "enable" if enabled else "disable"
             state_result = command_runner(
                 ["gnome-extensions", action, uuid],
@@ -648,5 +706,5 @@ def install_extension(
             if getattr(state_result, "returncode", 1) != 0:
                 return 20, "extension installed; activation pending"
     except (OSError, subprocess.SubprocessError, TimeoutError):
-        return 20, "extension installation failed"
+        return 20, "Installation locale impossible"
     return 0, "extension installed and state applied"
