@@ -113,6 +113,27 @@ Sava ne garantit pas son refus ([commande DNF5 repo](https://dnf5.readthedocs.io
 [options DNF5](https://dnf5.readthedocs.io/en/stable/dnf5.8.html),
 [référence de configuration](https://dnf5.readthedocs.io/en/stable/dnf5.conf.5.html)).
 
+## Migration de Fedora 44 ou Ultramarine 44 vers Fedora 45
+
+Avant chaque remplacement, Sava copie le manifeste précédent dans
+`~/.local/state/sava/manifests/` sur le poste source. Chaque copie a un nom
+unique et des permissions `0600`. Si la copie échoue, le manifeste existant
+reste en place. Les archives restent locales et ne sont pas purgées automatiquement.
+Pour réutiliser une version, sélectionnez le fichier voulu avec
+`./import.sh --dry-run --manifest /chemin/vers/archive.json`.
+
+Le code 20 demande de lire le bilan. À l’export, les réglages JSON portables
+sont conservés même si des champs sensibles ou des chemins non transposables
+ont été exclus. Ne réintroduisez pas les secrets dans le manifeste.
+
+La simulation DNF contrôle les dépôts sans interroger les paquets distants.
+Lors de l’import réel, si la requête de disponibilité échoue, Sava suspend
+l’installation DNF. Sinon, consultez `RESTORE_REPORT.md` pour les noms absents
+des dépôts vérifiés. Les paquets propres à une distribution dérivée ou à un
+dépôt tiers peuvent manquer. Sava ne réactive pas ces dépôts automatiquement.
+Conservez le système source et une sauvegarde indépendante de vos données
+jusqu’à vérification du poste cible.
+
 ## Manifeste et sécurité
 
 L’export collecte, assainit puis audite l’intégralité du manifeste avant sa

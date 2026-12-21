@@ -21,6 +21,7 @@ class FreshPrefixTests(unittest.TestCase):
                 context["dry_run"] = False
                 self.assertEqual(node.apply({"npm": ["typescript"]}, context)[0], 0)
                 self.assertEqual(prefix.stat().st_mode & 0o777, 0o700)
+                self.assertTrue((prefix / "lib/node_modules").is_dir())
                 self.assertEqual(runner.call_count, 2)
 
     def test_reject_dangling_link(self, _which):
